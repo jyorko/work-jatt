@@ -5,14 +5,22 @@ checkout=$(cd -- "${1:?Pass the checkout directory}" && pwd -P)
 profile=$checkout/.devcontainer/webtop
 image=${WORK_JATT_IMAGE:-}
 dynamic_ports=${WORK_JATT_DYNAMIC_WEBTOP_PORTS:-}
-if [[ -n $image && ! $image =~ ^ghcr\.io/jyorko/work-jatt-prebuild@sha256:[a-f0-9]{64}$ ]]; then
-  printf 'Invalid Work JATT prebuild image digest\n' >&2
+if [[ -n $image && ! $image =~ ^ghcr\.io/jyorko/work-jatt-prebuild(:latest|@sha256:[a-f0-9]{64})$ ]]; then
+  printf 'Invalid Work JATT prebuild image reference\n' >&2
   exit 1
 fi
 
 umask 077
 settings=$(mktemp "$profile/.env.XXXXXX")
 trap 'rm -f -- "$settings"' EXIT
+
+write_image_settings() {
+  [[ -n $image ]] || return 0
+  printf '\nWORK_JATT_IMAGE=%s\n' "$image"
+  if [[ $image == *:latest ]]; then
+    printf 'WORK_JATT_PULL_POLICY=always\n'
+  fi
+}
 
 write_device_defaults() {
   if [[ -d /dev/dri ]]; then
@@ -33,8 +41,8 @@ if [[ -e $profile/.env ]]; then
   if [[ -n $image || $dynamic_ports == 1 ]]; then
     cp -- "$profile/.env" "$settings"
     if [[ -n $image ]]; then
-      sed -i '/^[[:space:]]*WORK_JATT_IMAGE[[:space:]]*=/d' "$settings"
-      printf '\nWORK_JATT_IMAGE=%s\n' "$image" >> "$settings"
+      sed -i -E '/^[[:space:]]*WORK_JATT_(IMAGE|PULL_POLICY)[[:space:]]*=/d' "$settings"
+      write_image_settings >> "$settings"
     fi
     if [[ $dynamic_ports == 1 ]]; then
       sed -i -E '/^[[:space:]]*WEBTOP_(HTTP|HTTPS)_PORT[[:space:]]*=/d' "$settings"
@@ -54,9 +62,7 @@ fi
   else
     cat "$profile/.env.example"
   fi
-  if [[ -n $image ]]; then
-    printf '\nWORK_JATT_IMAGE=%s\n' "$image"
-  fi
+  write_image_settings
   write_device_defaults
   # VKMS needs an explicit DRM card; the vgem render node is not a renderer.
   for card in /sys/class/drm/card[0-9]*; do
