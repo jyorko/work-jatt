@@ -3,6 +3,15 @@ set -euo pipefail
 
 checkout=$(cd -- "${1:?Pass the checkout directory}" && pwd -P)
 profile=$checkout/.devcontainer/webtop
+image=${WORK_JATT_IMAGE:-}
+if [[ -n $image && ! $image =~ ^ghcr\.io/jyorko/work-jatt-prebuild@sha256:[a-f0-9]{64}$ ]]; then
+  printf 'Invalid Work JATT prebuild image digest\n' >&2
+  exit 1
+fi
+
+umask 077
+settings=$(mktemp "$profile/.env.XXXXXX")
+trap 'rm -f -- "$settings"' EXIT
 
 write_device_defaults() {
   if [[ -d /dev/dri ]]; then
@@ -20,16 +29,21 @@ if [[ -e $profile/.env ]]; then
       printf '\n%s\n' "$setting" >> "$profile/.env"
     fi
   done <<< "$defaults"
+  if [[ -n $image ]]; then
+    sed '/^[[:space:]]*WORK_JATT_IMAGE[[:space:]]*=/d' "$profile/.env" > "$settings"
+    printf '\nWORK_JATT_IMAGE=%s\n' "$image" >> "$settings"
+    mv -- "$settings" "$profile/.env"
+  fi
   exit 0
 fi
-umask 077
-settings=$(mktemp "$profile/.env.XXXXXX")
-trap 'rm -f -- "$settings"' EXIT
 {
   printf 'WEBTOP_PROJECT_NAME=work-jatt-webtop-%s\n' "$(printf '%s' "$checkout" | sha256sum | cut -c1-12)"
   printf 'WEBTOP_WORKSPACE_DIR=%s\n' "$checkout"
   printf 'WEBTOP_PUID=1000\nWEBTOP_PGID=1000\n'
   cat "$profile/.env.example"
+  if [[ -n $image ]]; then
+    printf '\nWORK_JATT_IMAGE=%s\n' "$image"
+  fi
   write_device_defaults
   # VKMS needs an explicit DRM card; the vgem render node is not a renderer.
   for card in /sys/class/drm/card[0-9]*; do
