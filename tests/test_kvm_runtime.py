@@ -24,6 +24,10 @@ class KvmRuntimeTests(unittest.TestCase):
         config = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text())
         services = compose_config()['services']
         self.assertEqual(config['service'], 'work-jatt')
+        desktop_config = json.loads((ROOT / '.devcontainer/webtop/devcontainer.json').read_text())
+        self.assertEqual(config['workspaceMount'], '')
+        self.assertEqual(desktop_config['workspaceMount'], '')
+        self.assertEqual(desktop_config['workspaceFolder'], config['workspaceFolder'])
         self.assertEqual(set(config['runServices']), {'work-jatt', 'webtop'})
         self.assertIn('webtop:3000', config['forwardPorts'])
         for name in config['runServices']:

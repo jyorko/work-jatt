@@ -4,6 +4,7 @@
   "dockerComposeFile": ["compose.yaml", "compose.extensions.yaml"],
   "service": "webtop",
   "workspaceFolder": "/workspaces/work-jatt",
+  "workspaceMount": "",
   "remoteUser": "abc",
   "updateRemoteUserUID": false,
   "forwardPorts": [3000],

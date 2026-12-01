@@ -6,6 +6,7 @@
     "service": "work-jatt",
     "runServices": ["work-jatt", "webtop"],
     "workspaceFolder": "/workspaces/work-jatt",
+    "workspaceMount": "",
     "shutdownAction": "stopCompose",
     "forwardPorts": ["webtop:3000"],
     "remoteUser": "vscode",
