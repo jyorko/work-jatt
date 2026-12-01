@@ -1,6 +1,6 @@
 services:
   work-jatt:
-    image: ghcr.io/joshyorko/room-of-requirement:wolfi-systemd
+    image: ${WORK_JATT_IMAGE:-ghcr.io/joshyorko/room-of-requirement:wolfi-systemd}
     privileged: true
     devices:
       - /dev/kvm:/dev/kvm

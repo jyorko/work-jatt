@@ -1,0 +1,54 @@
+name: Publish Harvester image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/publish-prebuild.yml
+      - .devcontainer/Dockerfile.prebuild
+      - .devcontainer/scripts/install-review-package.sh
+      - .devcontainer/scripts/build-fuse2fs.sh
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/jyorko/work-jatt-prebuild
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify runtime image
+        run: |
+          set -euo pipefail
+          context="$(mktemp -d)"
+          trap 'rm -rf "$context"' EXIT
+          mkdir "$context/scripts"
+          cp .devcontainer/Dockerfile.prebuild "$context/Dockerfile"
+          cp .devcontainer/scripts/{install-review-package,build-fuse2fs}.sh "$context/scripts/"
+          docker build \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t "$IMAGE:$GITHUB_SHA" "$context"
+          docker run --rm --user vscode --entrypoint /bin/bash "$IMAGE:$GITHUB_SHA" -ec '
+            export PATH="/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
+            for tool in gh apptainer squashfuse gocryptfs yq python3 review fuse2fs; do
+              command -v "$tool"
+            done
+          '
+      - name: Publish image and record digest
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{json .Manifest.Digest}}' | jq -er 'select(test("^sha256:[0-9a-f]{64}$"))')"
+          printf 'Harvester image `%s@%s`\n' "$IMAGE" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"

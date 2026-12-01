@@ -219,3 +219,16 @@ Set `REVIEW_RUNTIME` in `.devcontainer/compose.yaml` to `auto`, `krun`, or
 Podman/krun and allows Review to fall back to Apptainer. The default Compose
 configuration maps `/dev/kvm` and enables LUNA Factory. Runtime checks report
 KVM device access and Podman runtime registration.
+
+## Harvester registry image
+
+The **Publish Harvester image** workflow builds the Work-JATT runtime tools
+into `ghcr.io/jyorko/work-jatt-prebuild`. It tags each image with its Git commit
+and records the digest in the run summary. Give the Harvester Docker host pull
+access to the private package, then set `WORK_JATT_IMAGE` in
+`.devcontainer/webtop/.env` to the digest reference from that summary.
+
+Devsy resolves the image from the Compose service for this workspace.
+`--prebuild-repo` applies to Devsy's image build lookup and does not select
+the image for Compose startup. Codespaces templates are published separately
+by GitHub. Workspace hooks still prepare the user home at launch.

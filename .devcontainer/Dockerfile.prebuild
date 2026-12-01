@@ -1,0 +1,12 @@
+FROM ghcr.io/joshyorko/room-of-requirement:wolfi-systemd
+
+USER vscode
+RUN --mount=type=bind,source=scripts,target=/tmp/work-jatt-scripts,ro \
+    export NONINTERACTIVE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_AUTO_UPDATE=1 \
+      PATH="/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH}" && \
+    brew install -y gh apptainer squashfuse gocryptfs yq python && \
+    bash /tmp/work-jatt-scripts/install-review-package.sh && \
+    bash /tmp/work-jatt-scripts/build-fuse2fs.sh && \
+    brew cleanup
+
+USER root
