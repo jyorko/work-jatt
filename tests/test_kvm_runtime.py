@@ -37,6 +37,20 @@ class KvmRuntimeTests(unittest.TestCase):
         self.assertTrue(any(volume['target'] == '/webtop-extensions'
                             for volume in services['webtop']['volumes']))
 
+    def test_webtop_device_mapping_defaults_to_cpu_and_accepts_drm(self):
+        profile = ROOT / '.devcontainer/webtop'
+        environment = dict(os.environ, WEBTOP_PROJECT_NAME='work-jatt-test',
+                           WEBTOP_WORKSPACE_DIR=str(ROOT))
+        for mapping in ('', '/dev/dri:/dev/dri'):
+            with self.subTest(mapping=mapping):
+                output = subprocess.check_output(
+                    ['docker', 'compose', '--env-file', '/dev/null',
+                     '-f', str(profile / 'compose.yaml'), 'config', '--format', 'json'],
+                    env=dict(environment, WEBTOP_DRM_DEVICE=mapping), text=True)
+                webtop = json.loads(output)['services']['webtop']
+                device = '/dev/dri' if mapping else '/dev/null'
+                self.assertEqual([item['source'] for item in webtop['devices']], [device])
+
     def probe(self, device='ready', runtime='krun'):
         with tempfile.TemporaryDirectory() as directory:
             guard = Path(directory) / 'guard.sh'

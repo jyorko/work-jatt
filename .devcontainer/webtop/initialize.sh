@@ -3,7 +3,25 @@ set -euo pipefail
 
 checkout=$(cd -- "${1:?Pass the checkout directory}" && pwd -P)
 profile=$checkout/.devcontainer/webtop
-[[ ! -e $profile/.env ]] || exit 0
+
+write_device_defaults() {
+  if [[ -d /dev/dri ]]; then
+    printf 'WEBTOP_DRM_DEVICE=/dev/dri:/dev/dri\n'
+    printf 'WEBTOP_SOFTWARE_RENDERING=0\n'
+  fi
+}
+
+if [[ -e $profile/.env ]]; then
+  # Older profiles predate optional device mappings. Preserve explicit overrides.
+  defaults=$(write_device_defaults)
+  while IFS= read -r setting; do
+    [[ -n $setting ]] || continue
+    if ! grep -Eq "^[[:space:]]*${setting%%=*}[[:space:]]*=" "$profile/.env"; then
+      printf '\n%s\n' "$setting" >> "$profile/.env"
+    fi
+  done <<< "$defaults"
+  exit 0
+fi
 umask 077
 settings=$(mktemp "$profile/.env.XXXXXX")
 trap 'rm -f -- "$settings"' EXIT
@@ -12,6 +30,7 @@ trap 'rm -f -- "$settings"' EXIT
   printf 'WEBTOP_WORKSPACE_DIR=%s\n' "$checkout"
   printf 'WEBTOP_PUID=1000\nWEBTOP_PGID=1000\n'
   cat "$profile/.env.example"
+  write_device_defaults
   # VKMS needs an explicit DRM card; the vgem render node is not a renderer.
   for card in /sys/class/drm/card[0-9]*; do
     case "${card##*/}" in *-*) continue ;; esac

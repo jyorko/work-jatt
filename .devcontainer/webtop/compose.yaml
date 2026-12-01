@@ -13,11 +13,11 @@ services:
       TITLE: Work-Jatt Webtop
       PIXELFLUX_WAYLAND: "true"
       DRINODE: ${WEBTOP_RENDER_NODE:-}
-      LIBGL_ALWAYS_SOFTWARE: ${WEBTOP_SOFTWARE_RENDERING:-0}
+      LIBGL_ALWAYS_SOFTWARE: ${WEBTOP_SOFTWARE_RENDERING:-1}
       SELKIES_MICROPHONE_ENABLED: ${WEBTOP_MICROPHONE_ENABLED:-false}
       SELKIES_MICROPHONE_ON_START: "false"
     devices:
-      - /dev/dri:/dev/dri
+      - "${WEBTOP_DRM_DEVICE:-/dev/null:/dev/null}"
     ports:
       - "127.0.0.1:${WEBTOP_HTTP_PORT:-13000}:3000"
       - "127.0.0.1:${WEBTOP_HTTPS_PORT:-13001}:3001"
