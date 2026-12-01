@@ -8,20 +8,13 @@ fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$#" -eq 0 ]; then
-  RELEASE_JSON="$(curl --fail --location --silent --show-error \
-    https://api.github.com/repos/joshyorko/josh-room/releases/latest)"
-  RELEASE_TAG="$(sed -nE 's/^[[:space:]]*"tag_name":[[:space:]]*"([^"]+)".*/\1/p' <<< "${RELEASE_JSON}")"
-  if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-standalone-vsix$ ]]; then
-    echo 'ERROR: could not find a latest Josh Room release with a supported standalone VSIX tag.' >&2
-    exit 1
-  fi
-  VERSION="${RELEASE_TAG#v}"
-  VERSION="${VERSION%-standalone-vsix}"
+  LATEST_URL="$(curl --fail --location --silent --show-error --output /dev/null --write-out '%{url_effective}' https://github.com/joshyorko/josh-room/releases/latest)"
+  VERSION="${LATEST_URL##*/}"
 else
   VERSION="${1#v}"
-  VERSION="${VERSION%-standalone-vsix}"
 fi
-
+VERSION="${VERSION#v}"
+VERSION="${VERSION%-standalone-vsix}"
 if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo 'ERROR: expected a version such as 0.1.26 or v0.1.26-standalone-vsix.' >&2
   exit 1

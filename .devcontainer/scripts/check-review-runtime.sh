@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set +x
 set -euo pipefail
 
 export PATH="${HOME}/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH}"
@@ -70,6 +71,17 @@ for variable_name in \
   require_environment "${variable_name}"
 done
 
+require_managed_codex() {
+  local launcher="${HOME}/.local/bin/codex"
+  local managed="${CODEX_HOME:-${HOME}/.codex}/packages/standalone/current/bin/codex"
+  if [ ! -x "${managed}" ] || [ ! -x "${launcher}" ] ||
+     [ "$(readlink -f -- "${launcher}")" != "$(readlink -f -- "${managed}")" ]; then
+    echo 'ERROR: Codex standalone installation is missing; rerun the devcontainer bootstrap.' >&2
+    return 1
+  fi
+  "${launcher}" --version
+}
+
 printf '\n=== Installed Review package ===\n'
 brew list --versions joshyorko/tools/review
 printf '\n=== Review runtime ===\n'
@@ -80,18 +92,15 @@ require_command gocryptfs
 require_command fuse2fs
 require_command review
 require_command yq
-require_command codex
+require_command python3
+require_managed_codex
 printf '\n'
 if [ -e /dev/fuse ]; then
   echo '/dev/fuse: READY'
 else
   echo 'WARNING: /dev/fuse is missing'
 fi
-if [ -e /dev/kvm ]; then
-  echo '/dev/kvm: READY'
-else
-  echo 'WARNING: /dev/kvm is missing'
-fi
+/bin/bash "${SCRIPT_DIR}/check-kvm-runtime.sh"
 printf '\n=== GitHub over HTTPS ===\n'
 check_github_git
 printf '\nReview runtime check complete.\n'

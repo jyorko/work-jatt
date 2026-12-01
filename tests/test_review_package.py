@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from devcontainer_config import compose_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,9 +52,10 @@ class ReviewBootstrapTests(unittest.TestCase):
 
     def test_shared_omp_configuration_uses_current_launcher_variable(self):
         config = json.loads((ROOT / ".devcontainer/devcontainer.json").read_text())
-        self.assertEqual(config["containerEnv"]["REVIEW_RUNTIME"], "krun")
-        self.assertEqual(config["containerEnv"]["REVIEW_INHERIT_OMP_CONFIG"], "1")
-        self.assertEqual(config["containerEnv"]["LUNA_FACTORY_ENABLED"], "0")
-        self.assertEqual(config["containerEnv"]["LUNA_FACTORY_CAPACITY"], "3")
-        self.assertNotIn("REVIEW_TEST_KVM_DEVICE", config["containerEnv"])
-        self.assertFalse(any(key.startswith("BLUEFIN_") for key in config["containerEnv"]))
+        environment = compose_config()['services'][config['service']]['environment']
+        self.assertEqual(environment["REVIEW_RUNTIME"], "auto")
+        self.assertEqual(environment["REVIEW_INHERIT_OMP_CONFIG"], "1")
+        self.assertEqual(environment["LUNA_FACTORY_ENABLED"], "1")
+        self.assertEqual(environment["LUNA_FACTORY_CAPACITY"], "3")
+        self.assertNotIn("REVIEW_TEST_KVM_DEVICE", environment)
+        self.assertFalse(any(key.startswith("BLUEFIN_") for key in environment))

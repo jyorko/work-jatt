@@ -1,30 +1,28 @@
 {
     "$schema": "../.vscode/devsy-devcontainer.schema.json",
     "name": "Room of Requirement - Review Lab",
-    "image": "ghcr.io/joshyorko/room-of-requirement:wolfi-systemd",
+    "initializeCommand": ["bash", "${localWorkspaceFolder}/.devcontainer/webtop/initialize.sh", "${localWorkspaceFolder}"],
+    "dockerComposeFile": ["webtop/compose.yaml", "webtop/compose.extensions.yaml", "compose.yaml"],
+    "service": "work-jatt",
+    "runServices": ["work-jatt", "webtop"],
+    "workspaceFolder": "/workspaces/work-jatt",
+    "shutdownAction": "stopCompose",
+    "forwardPorts": ["webtop:3000"],
     "remoteUser": "vscode",
-    "privileged": true,
     "overrideCommand": false,
     "mounts": [
         "source=ror-codex-vscode-home-${devcontainerId},target=/home/vscode,type=volume"
     ],
-    "containerEnv": {
-        "DEV_CONTAINERS_SKIP_GCOMPAT_INSTALL": "true",
-        "HOMEBREW_NO_ANALYTICS": "1",
-        "TZ": "Etc/UTC",
-        "REVIEW_INHERIT_OMP_CONFIG": "1",
-        "LUNA_FACTORY_ENABLED": "0",
-        "LUNA_FACTORY_CAPACITY": "3",
-        "REVIEW_RUNTIME": "krun"
-    },
     "remoteEnv": {
         "SHELL": "/bin/zsh",
+        "PATH": "/home/vscode/.local/bin:${containerEnv:PATH}",
         "HOMEBREW_NO_ANALYTICS": "1"
     },
     "customizations": {
         "vscode": {
             "extensions": [
-                "/home/vscode/.cache/josh-room/josh-room.vsix"
+                "/home/vscode/.cache/josh-room/josh-room.vsix",
+                "/home/vscode/.cache/automation-vscode/automation-vscode.vsix"
             ]
         }
     },

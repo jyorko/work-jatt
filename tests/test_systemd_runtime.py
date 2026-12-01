@@ -141,7 +141,9 @@ class SystemdRuntimeTests(unittest.TestCase):
             ("ensure-systemd-user-manager.sh", "manager"),
             ("configure-github-git.sh", "github"),
             ("check-review-runtime.sh", "review"),
+            ("prepare-vscode-extensions.sh", "prepare"),
             ("stage-josh-room.sh", "extension"),
+            ("stage-automation-vscode.sh", "automation"),
             ("configure-codex.sh", "configuration"),
         ):
             (scripts / filename).write_text(
@@ -154,7 +156,7 @@ class SystemdRuntimeTests(unittest.TestCase):
         self.log.unlink()
         result, calls = self.run_script(startup)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["manager", "github", "review", "extension", "configuration"])
+        self.assertEqual(calls, ["manager", "github", "review", "prepare", "extension", "automation", "configuration"])
 
 
 if __name__ == "__main__":

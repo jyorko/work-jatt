@@ -29,7 +29,7 @@ gh() {
 
 CHECK_GUARD = r'''
 brew() { echo 'review 1.0.0'; }
-for name in gh apptainer squashfuse gocryptfs fuse2fs review yq codex; do
+for name in gh apptainer squashfuse gocryptfs fuse2fs review yq python3; do
     eval "${name}() { :; }"
 done
 timeout() { shift; "$@"; }
@@ -180,7 +180,17 @@ class GitHubGitTests(unittest.TestCase):
         environment = dict(DEV_CONTAINERS_SKIP_GCOMPAT_INSTALL="true", HOMEBREW_NO_ANALYTICS="1",
                            REVIEW_INHERIT_OMP_CONFIG="1", LUNA_FACTORY_ENABLED="0", LUNA_FACTORY_CAPACITY="3")
         environment.update(overrides)
-        return self.run_script("check-review-runtime.sh", CHECK_GUARD, **environment)
+        codex_home = self.directory / 'codex'
+        managed = codex_home / 'packages/standalone/current/bin/codex'
+        managed.parent.mkdir(parents=True, exist_ok=True)
+        managed.write_text('#!/bin/bash\necho codex-fixture\n')
+        managed.chmod(0o755)
+        launcher = self.directory / '.local/bin/codex'
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        if not launcher.is_symlink():
+            launcher.symlink_to(managed)
+        return self.run_script("check-review-runtime.sh", CHECK_GUARD,
+                               CODEX_HOME=str(codex_home), **environment)
 
     def test_check_reports_ready_github_git_without_printing_credentials(self):
         result, calls = self.check()

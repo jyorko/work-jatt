@@ -1,0 +1,20 @@
+services:
+  work-jatt:
+    image: ghcr.io/joshyorko/room-of-requirement:wolfi-systemd
+    privileged: true
+    devices:
+      - /dev/kvm:/dev/kvm
+    environment:
+      DEV_CONTAINERS_SKIP_GCOMPAT_INSTALL: "true"
+      HOMEBREW_NO_ANALYTICS: "1"
+      TZ: Etc/UTC
+      REVIEW_INHERIT_OMP_CONFIG: "1"
+      REVIEW_RUNTIME: auto
+      LUNA_FACTORY_ENABLED: "1"
+      LUNA_FACTORY_CAPACITY: "3"
+    volumes:
+      - type: bind
+        source: ${WEBTOP_WORKSPACE_DIR:?Run the devcontainer initializeCommand first}
+        target: /workspaces/work-jatt
+        bind:
+          create_host_path: false
