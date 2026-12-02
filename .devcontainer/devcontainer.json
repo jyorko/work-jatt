@@ -4,7 +4,7 @@
     "initializeCommand": ["bash", "${localWorkspaceFolder}/.devcontainer/webtop/initialize.sh", "${localWorkspaceFolder}"],
     "dockerComposeFile": ["webtop/compose.yaml", "webtop/compose.extensions.yaml", "compose.yaml"],
     "service": "work-jatt",
-    "runServices": ["work-jatt", "webtop"],
+    "runServices": ["work-jatt"],
     "workspaceFolder": "/workspaces/work-jatt",
     "workspaceMount": "",
     "shutdownAction": "stopCompose",

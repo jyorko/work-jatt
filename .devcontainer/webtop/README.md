@@ -1,18 +1,18 @@
 # Work-Jatt Webtop
 
-## Alongside Work-JATT (default)
+## Start Webtop from Work-JATT
 
-The default `.devcontainer/devcontainer.json` starts two sibling Compose
-services on the Docker host: `work-jatt` (Room of Requirement, where VS Code
-connects) and `webtop` (the Omarchy desktop). Both mount the same checkout at
-`/workspaces/work-jatt`. The desktop also mounts `extensions/` live and stores
-its personal state in a separate `/config` volume.
+The default devcontainer starts only `work-jatt`. From inside it, select
+**Tasks: Run Task** in the Command Palette and choose **Omarchy: Build and start
+Webtop**. The task uses the mounted host Docker socket to start `webtop` in the
+same Compose project. It pulls the configured Webtop image if it is missing.
+Both services mount the checkout at `/workspaces/work-jatt`. The desktop also
+mounts `extensions/` live and stores its state in a separate `/config` volume.
 
 Create or rebuild the workspace using the default devcontainer configuration.
 Its host-side `initializeCommand` prepares the private Webtop `.env`, including
-VKMS selection when available, before Compose starts both services. Existing
-Work-JATT bootstrap and runtime checks still run in `work-jatt`.
-VS Code forwards `webtop:3000`; open that forwarded port in the Ports panel.
+VKMS selection when available. After the task starts Webtop, open
+`webtop:3000` in the VS Code Ports panel.
 The desktop is also published on the Docker host's loopback ports below.
 
 For Harvester, select `default/ubuntu-docker-webtop-v1` when creating the VM.

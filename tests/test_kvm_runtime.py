@@ -20,17 +20,18 @@ class KvmRuntimeTests(unittest.TestCase):
         self.assertNotIn('group_add', primary)
         self.assertTrue(primary['privileged'])
 
-    def test_desktop_runs_alongside_primary_with_shared_checkout(self):
+    def test_desktop_is_opt_in_and_shares_primary_checkout(self):
         config = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text())
-        services = compose_config()['services']
+        self.assertEqual(set(compose_config()['services']), {'work-jatt'})
+        services = compose_config(desktop=True)['services']
         self.assertEqual(config['service'], 'work-jatt')
         desktop_config = json.loads((ROOT / '.devcontainer/webtop/devcontainer.json').read_text())
         self.assertEqual(config['workspaceMount'], '')
         self.assertEqual(desktop_config['workspaceMount'], '')
         self.assertEqual(desktop_config['workspaceFolder'], config['workspaceFolder'])
-        self.assertEqual(set(config['runServices']), {'work-jatt', 'webtop'})
+        self.assertEqual(config['runServices'], ['work-jatt'])
         self.assertIn('webtop:3000', config['forwardPorts'])
-        for name in config['runServices']:
+        for name in ('work-jatt', 'webtop'):
             self.assertTrue(any(volume.get('source') == str(ROOT)
                                 and volume['target'] == config['workspaceFolder']
                                 for volume in services[name]['volumes']))

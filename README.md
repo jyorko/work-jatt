@@ -210,9 +210,10 @@ behavior, or compatibility of bundled native tools with the Wolfi runtime.
 
 ## Webtop and Review runtime
 
-The default devcontainer starts Work-JATT and Omarchy Webtop on the same Docker
-host. See the [Webtop setup](.devcontainer/webtop/README.md) for host requirements,
-port forwarding, and rebuilding an existing workspace.
+From inside the Work-JATT devcontainer, run the **Omarchy: Build and start
+Webtop** VS Code task when you want the desktop. See the
+[Webtop setup](.devcontainer/webtop/README.md) for host requirements and port
+forwarding.
 
 Set `REVIEW_RUNTIME` in `.devcontainer/compose.yaml` to `auto`, `krun`, or
 `apptainer` and recreate the workspace to apply changes. `auto` prefers

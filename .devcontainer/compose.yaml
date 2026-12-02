@@ -1,4 +1,6 @@
 services:
+  webtop:
+    profiles: [desktop]
   work-jatt:
     image: ${WORK_JATT_IMAGE:-ghcr.io/joshyorko/room-of-requirement:wolfi-systemd}
     pull_policy: ${WORK_JATT_PULL_POLICY:-missing}
@@ -13,7 +15,13 @@ services:
       REVIEW_RUNTIME: auto
       LUNA_FACTORY_ENABLED: "1"
       LUNA_FACTORY_CAPACITY: "3"
+      WORK_JATT_COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
     volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
       - type: bind
         source: ${WEBTOP_WORKSPACE_DIR:?Run the devcontainer initializeCommand first}
         target: /workspaces/work-jatt

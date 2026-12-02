@@ -8,6 +8,14 @@
             "args": ["${workspaceFolder}/.vscode/install-t3-service.sh"],
             "problemMatcher": [],
             "runOptions": {"instanceLimit": 1}
+        },
+        {
+            "label": "Omarchy: Build and start Webtop",
+            "type": "process",
+            "command": "/bin/bash",
+            "args": ["${workspaceFolder}/.vscode/start-webtop.sh"],
+            "problemMatcher": [],
+            "runOptions": {"runOn": "default", "instanceLimit": 1}
         }
     ]
 }
