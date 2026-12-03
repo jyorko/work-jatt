@@ -25,8 +25,8 @@ If T3 is already running without that PATH, the task prints the restart command.
 Once the service is up, open the VS Code Command Palette and run
 **T3: Set up Work JATT**. The picker checks `~/jatts`, then `jatts/` in the
 open workspace. Set `JATTS_DIR` to check a specific path instead. Choose
-one folder, then add it, an immediate subfolder such as `icc-ai`, or all
-immediate subfolders. If no JATT directory exists, VS Code shows the paths
+one folder, then check the parent or any immediate subfolders such as
+`icc-ai`. Press Enter to add all checked folders. If no JATT directory exists, VS Code shows the paths
 it checked. Use **T3: Add JATT Projects** to repeat just the project picker.
 
 Full setup downloads and activates Gainwell Nightly using `gh` credentials
@@ -34,8 +34,8 @@ with access to the private `jyorko/t3-gainwell-theme` repository. It shows the
 one-time T3 pairing token and its expiry in VS Code and copies the token to
 your clipboard.
 
-If the command is missing in an existing container, rebuild the Dev Container
-to install the bundled Work JATT extension.
+The Dev Container installs the bundled Work JATT extension and checks its
+version on attach.
 
 The task preserves existing T3 data and settings. It adds
 `T3CODE_TELEMETRY_ENABLED=false` to `${T3CODE_HOME:-$HOME/.t3}/service.env`

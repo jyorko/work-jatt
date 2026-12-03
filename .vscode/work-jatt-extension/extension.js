@@ -34,20 +34,16 @@ async function pickProjects(root, fullSetup) {
 
     const folder = selection.folder;
     const children = await foldersIn(folder);
-    const subfolders = children.map(label => ({ label, projects: [path.join(folder, label)] }));
-    const actions = [{ label: "Add this folder", description: folder, projects: [folder] }];
-    if (subfolders.length > 1) {
-        actions.push({
-            label: "Add all subfolders",
-            description: `${subfolders.length} projects`,
-            projects: subfolders.flatMap(item => item.projects),
-        });
-    }
-    const action = await vscode.window.showQuickPick([...actions, ...subfolders], {
+    const subfolders = children.map(label => ({ label, project: path.join(folder, label) }));
+    const selected = await vscode.window.showQuickPick([
+        { label: "Add this folder", description: folder, project: folder },
+        ...subfolders,
+    ], {
+        canPickMany: true,
         title: `Add projects from ${selection.label}`,
-        placeHolder: "Choose a folder or add every immediate subfolder",
+        placeHolder: "Check the folders you want to add, then press Enter",
     });
-    return action?.projects;
+    return selected?.map(item => item.project);
 }
 
 async function showPairingToken() {
