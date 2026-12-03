@@ -24,18 +24,16 @@ task from that session to pass them to the service.
 The T3 systemd drop-in puts `~/.local/bin` before Homebrew on the service PATH.
 If T3 is already running without that PATH, the task prints the restart command.
 
-Once the service is up, open the VS Code Command Palette and run
-**T3: Set up Work JATT**. The picker checks `~/jatts`, then `jatts/` in the
-open workspace. Set `JATTS_DIR` to check a specific path instead. Choose
-one folder, then choose **Add this directory**, open a subfolder to browse
-deeper, or choose **Select multiple subfolders** to add several at once.
-If no JATT directory exists, VS Code shows the paths
-it checked. Use **T3: Add JATT Projects** to repeat just the project picker.
+Once the service is up, open the VS Code Command Palette:
 
-Full setup downloads and activates Gainwell Nightly using `gh` credentials
-with access to the private `jyorko/t3-gainwell-theme` repository. It shows the
-one-time T3 pairing token and its expiry in VS Code and copies the token to
-your clipboard.
+- **T3: Add Projects** starts from an open workspace or a directory you browse to.
+  Existing `jatts/` directories appear as shortcuts. Set `JATTS_DIR` to use
+  a custom shortcut. Add the current directory, browse deeper, or select multiple
+  subfolders.
+- **T3: Create Pairing Token** shows a new one-time token and its expiry, and
+  copies it to the clipboard. Run it when you need to pair a client.
+- **T3: Apply Gainwell Nightly** downloads and activates the theme using `gh`
+  credentials with access to the private `jyorko/t3-gainwell-theme` repository.
 
 The Dev Container installs the bundled Work JATT extension and checks its
 version on attach.
