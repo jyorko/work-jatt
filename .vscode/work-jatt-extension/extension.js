@@ -15,64 +15,109 @@ async function foldersIn(parent) {
         .sort((left, right) => left.localeCompare(right));
 }
 
+async function browseForFolder(workspaces) {
+    const picked = await vscode.window.showOpenDialog({
+        defaultUri: workspaces[0]?.uri,
+        canSelectFiles: false,
+        canSelectFolders: true,
+        openLabel: "Open folder",
+    });
+    return picked?.[0]?.fsPath;
+}
+
 async function pickProjects() {
     const workspaces = vscode.workspace.workspaceFolders ?? [];
-    const choices = workspaces.map(({ name, uri }) => ({
-        label: name, description: uri.fsPath, folder: uri.fsPath,
-    }));
+    let folder = workspaces[0]?.uri.fsPath ?? await browseForFolder(workspaces);
+    if (!folder) return undefined;
+
     const override = process.env.JATTS_DIR;
     const shortcuts = override
         ? [path.resolve(override.replace(/^~(?=\/|$)/, os.homedir()))]
         : [...workspaces.map(({ uri }) => path.join(uri.fsPath, "jatts")), path.join(os.homedir(), "jatts")];
-    for (const folder of new Set(shortcuts)) {
-        const info = await stat(folder).catch(error => {
+    const locations = workspaces.map(({ name, uri }) => ({ label: name, folder: uri.fsPath }));
+    for (const candidate of new Set(shortcuts)) {
+        const info = await stat(candidate).catch(error => {
             if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) throw error;
         });
-        if (info?.isDirectory()) {
-            choices.push({ label: "JATT folders", description: folder, folder });
-        }
+        if (info?.isDirectory()) locations.push({ label: "JATT shortcut", folder: candidate });
     }
-    const browse = { label: "$(folder-opened) Browse for a directory" };
-    const selection = await vscode.window.showQuickPick([...choices, browse], { title: "Add T3 projects" });
-    if (!selection) return undefined;
-    let folder = selection.folder;
-    if (!folder) {
-        const picked = await vscode.window.showOpenDialog({
-            defaultUri: workspaces[0]?.uri,
-            canSelectFiles: false,
-            canSelectFolders: true,
-            openLabel: "Browse this directory",
-        });
-        if (!picked?.length) return undefined;
-        folder = picked[0].fsPath;
+
+    const picker = vscode.window.createQuickPick();
+    const add = { label: "$(add) Add this folder", action: "add", alwaysShow: true };
+    const multiple = { label: "$(checklist) Select subfolders?", action: "multiple", alwaysShow: true };
+    const browse = { label: "$(folder-opened) Browse elsewhere?", action: "browse", alwaysShow: true };
+    let children = [];
+    let busy = false;
+    let switching = false;
+
+    async function open(next) {
+        const names = await foldersIn(next);
+        folder = next;
+        children = names.map(name => ({ label: name, folder: path.join(folder, name), description: "Open folder" }));
+        const parent = path.dirname(folder);
+        picker.title = `Add T3 Projects ? ${folder}`;
+        picker.placeholder = "Open a subfolder or choose an action";
+        picker.value = "";
+        picker.items = [add, ...(children.length ? [multiple] : []),
+            ...(parent !== folder ? [{ label: "$(arrow-up) Up one level", folder: parent, alwaysShow: true }] : []),
+            ...(children.length ? [{ label: "Subfolders", kind: vscode.QuickPickItemKind.Separator }, ...children] : []),
+            { label: "Locations", kind: vscode.QuickPickItemKind.Separator }, browse];
+        picker.activeItems = children.length ? [children[0]] : [add];
     }
-    const root = folder;
-    while (true) {
-        const children = (await foldersIn(folder))
-            .map(label => ({ label, folder: path.join(folder, label), description: "Open folder" }));
-        const title = folder;
-        const choices = [{ label: "$(add) Add this directory", action: "add" }];
-        if (children.length) {
-            choices.push({ label: "$(checklist) Select multiple subfolders", action: "multiple" });
-        }
-        if (folder !== root) {
-            choices.push({ label: "$(arrow-up) Go up one level", folder: path.dirname(folder) });
-        }
-        const choice = await vscode.window.showQuickPick([...choices, ...children], {
-            title,
-            placeHolder: "Add this directory or open a subfolder",
+
+    try {
+        await open(folder);
+        return await new Promise((resolve, reject) => {
+            picker.onDidHide(() => { if (!switching) resolve(undefined); });
+            picker.onDidAccept(async () => {
+                const [item] = picker.selectedItems;
+                if (!item || busy) return;
+                busy = true;
+                picker.busy = true;
+                try {
+                    if (item.action === "add") {
+                        resolve([folder]);
+                    } else if (item.action === "multiple" || item.action === "browse") {
+                        switching = true;
+                        picker.hide();
+                        if (item.action === "multiple") {
+                            const checked = await vscode.window.showQuickPick(children, {
+                                canPickMany: true, title: `Select subfolders ? ${folder}`,
+                                placeHolder: "Check the folders to add, then press Enter",
+                            });
+                            resolve(checked?.map(child => child.folder));
+                        } else if (locations.length) {
+                            const other = await vscode.window.showQuickPick([
+                                ...locations.map(location => ({ ...location, description: location.folder })),
+                                { label: "Choose a different directory?" },
+                            ], { title: "Browse elsewhere" });
+                            const next = other && (other.folder ?? await browseForFolder(workspaces));
+                            if (next) {
+                                await open(next);
+                                picker.show();
+                            } else resolve(undefined);
+                        } else {
+                            const next = await browseForFolder(workspaces);
+                            if (next) {
+                                await open(next);
+                                picker.show();
+                            } else resolve(undefined);
+                        }
+                    } else {
+                        await open(item.folder);
+                    }
+                } catch (error) {
+                    reject(error);
+                } finally {
+                    switching = false;
+                    busy = false;
+                    picker.busy = false;
+                }
+            });
+            picker.show();
         });
-        if (!choice) return undefined;
-        if (choice.action === "add") return [folder];
-        if (choice.action === "multiple") {
-            const checked = await vscode.window.showQuickPick(
-                children.map(({ label, folder }) => ({ label, folder })),
-                { canPickMany: true, title, placeHolder: "Check folders, then press Enter" },
-            );
-            if (checked) return checked.map(item => item.folder);
-        } else {
-            folder = choice.folder;
-        }
+    } finally {
+        picker.dispose();
     }
 }
 

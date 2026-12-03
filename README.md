@@ -26,10 +26,11 @@ If T3 is already running without that PATH, the task prints the restart command.
 
 Once the service is up, open the VS Code Command Palette:
 
-- **T3: Add Projects** starts from an open workspace or a directory you browse to.
-  Existing `jatts/` directories appear as shortcuts. Set `JATTS_DIR` to use
-  a custom shortcut. Add the current directory, browse deeper, or select multiple
-  subfolders.
+- **T3: Add Projects** opens at the first workspace folder and shows the
+  current path as you move. Choose **Add this folder**, open a subfolder,
+  or use **Select subfolders** for checkboxes. **Browse elsewhere** opens
+  other directories and shows available JATT shortcuts. Set `JATTS_DIR`
+  to use a custom shortcut.
 - **T3: Create Pairing Token** shows a new one-time token and its expiry, and
   copies it to the clipboard. Run it when you need to pair a client.
 - **T3: Apply Gainwell Nightly** downloads and activates the theme using `gh`
