@@ -5,6 +5,8 @@ export PATH="${HOME}/.local/bin:${PATH}"
 export T3CODE_CHANNEL="${T3CODE_CHANNEL:-nightly}"
 unit=t3code.service
 cli="${HOME}/.local/bin/t3"
+claude_cli="${HOME}/.local/bin/claude"
+service_path="${HOME}/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 prerequisite='Use the wolfi-systemd devcontainer from https://github.com/joshyorko/work-jatt/issues/5.'
 
@@ -86,16 +88,23 @@ case "$(readlink -f -- "${cli}" 2>/dev/null || true)" in
         ;;
 esac
 
+installer="$(mktemp "${TMPDIR:-/tmp}/work-jatt-t3-install.XXXXXX")"
+trap 'rm -f -- "${installer}"' EXIT
 if [[ ! -x "${cli}" ]]; then
     echo "==> Installing the official T3 ${T3CODE_CHANNEL} CLI"
-    installer="$(mktemp "${TMPDIR:-/tmp}/work-jatt-t3-install.XXXXXX")"
-    trap 'rm -f -- "${installer}"' EXIT
     curl --fail --silent --show-error --location --output "${installer}" https://t3.codes/install.sh
     T3CODE_INSTALL_BIN_DIR="${HOME}/.local/bin" sh "${installer}"
 else
     echo '==> Keeping the installed upstream T3 CLI version'
 fi
 [[ -x "${cli}" ]] || fail 'The official installer did not provide ~/.local/bin/t3.'
+
+if [[ ! -x "${claude_cli}" || "$(readlink -f -- "${claude_cli}")" == */Cellar/* ]]; then
+    echo '==> Installing the latest native Claude Code'
+    curl --fail --silent --show-error --location --output "${installer}" https://claude.ai/install.sh
+    /bin/bash "${installer}" latest
+fi
+PATH="${service_path}" "${claude_cli}" --version || fail 'Claude Code could not run from ~/.local/bin.'
 
 # The native service reads this persistent file rather than the IDE task environment.
 "${python}" - <<'PYENV'
@@ -154,7 +163,7 @@ if [[ -n "${lines}" ]]; then
         "${lines}" > "${staged}"
     mv -f "${staged}" "${environment_file}"
 fi
-drop_in_content="$(printf '[Service]\nEnvironmentFile=-%s' "${environment_file}")"
+drop_in_content="$(printf '[Service]\nEnvironment="PATH=%s"\nEnvironmentFile=-%s' "${service_path}" "${environment_file}")"
 if [[ ! -f "${drop_in}" || "$(< "${drop_in}")" != "${drop_in_content}" ]]; then
     mkdir -p "${drop_in%/*}"
     printf '%s\n' "${drop_in_content}" > "${drop_in}"
@@ -177,6 +186,9 @@ while (( SECONDS < deadline )); do
         diagnostics
         echo "PASS: ${unit} is active as vscode; upstream service setup completed."
         service_pid="$(systemctl --user show "${unit}" --property=MainPID --value)"
+        if ! grep -zFxq -- "PATH=${service_path}" "/proc/${service_pid}/environ" 2>/dev/null; then
+            echo "NOTE: The running service needs the updated CLI PATH. Restart it after active sessions finish: systemctl --user restart ${unit}"
+        fi
         if [[ -f "${environment_file}" ]] && ! service_has_environment "${service_pid}"; then
             echo "NOTE: The running service lacks the current Devsy credentials. Restart it to apply them; this ends running T3 agent sessions: systemctl --user restart ${unit}"
         fi

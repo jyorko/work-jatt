@@ -15,6 +15,13 @@ For a new stable installation, run
 `T3CODE_CHANNEL=stable bash .vscode/install-t3-service.sh`.
 The task uses `python3`, or the image's `python3.13` when needed.
 
+The task installs the latest native Claude Code from Anthropic into
+`~/.local/bin/claude` if needed. It keeps an existing native install.
+Sign in inside Work JATT as `vscode` with `~/.local/bin/claude auth login`
+and check with `~/.local/bin/claude auth status`. Homebrew can remain installed.
+The T3 systemd drop-in puts `~/.local/bin` before Homebrew on the service PATH.
+If T3 is already running without that PATH, the task prints the restart command.
+
 The task preserves existing T3 data and settings. It adds
 `T3CODE_TELEMETRY_ENABLED=false` to `${T3CODE_HOME:-$HOME/.t3}/service.env`
 only when no telemetry setting exists. The CLI and its runtimes live in the

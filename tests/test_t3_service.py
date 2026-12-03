@@ -39,8 +39,10 @@ systemctl() {
 curl() {
     printf 'curl %s\n' "$*" >> "$CALL_LOG"
     [[ "${TEST_DOWNLOAD:-healthy}" == healthy ]] || return 1
+    local fixture="$FAKE_INSTALLER"
+    [[ "${*: -1}" != https://claude.ai/install.sh ]] || fixture="$FAKE_CLAUDE_INSTALLER"
     while (( $# )); do
-        if [[ "$1" == --output ]]; then cp "$FAKE_INSTALLER" "$2"; return; fi
+        if [[ "$1" == --output ]]; then cp "$fixture" "$2"; return; fi
         shift
     done
     return 1
@@ -53,6 +55,17 @@ gh() {
 }
 git() { printf 'git %s\n' "$*" >> "$CALL_LOG"; return 0; }
 
+'''
+CLAUDE_INSTALLER = r'''#!/bin/bash
+set -eu
+printf 'claude installer %s\n' "$*" >> "$CALL_LOG"
+mkdir -p "$HOME/.local/bin"
+command cat > "$HOME/.local/bin/claude" <<'CLI'
+#!/bin/bash
+printf 'claude %s\n' "$*" >> "$CALL_LOG"
+[[ "$1" == --version ]]
+CLI
+chmod +x "$HOME/.local/bin/claude"
 '''
 
 CLI = r'''#!/bin/bash
@@ -85,6 +98,8 @@ class TaskTests(unittest.TestCase):
         self.cli.chmod(0o755)
         self.installer = self.directory / "installer"
         self.installer.write_text(INSTALLER)
+        self.claude_installer = self.directory / "claude-installer"
+        self.claude_installer.write_text(CLAUDE_INSTALLER)
         self.log = self.directory / "calls"
 
     def run_task(self, **overrides):
@@ -92,6 +107,7 @@ class TaskTests(unittest.TestCase):
                            T3CODE_HOME=str(self.home / ".t3"), T3CODE_CHANNEL="nightly",
                            BASH_ENV=str(self.guard), CALL_LOG=str(self.log),
                            FAKE_T3=str(self.cli), FAKE_INSTALLER=str(self.installer),
+                           FAKE_CLAUDE_INSTALLER=str(self.claude_installer),
                            TMPDIR=str(self.directory))
         environment["XDG_CONFIG_HOME"] = str(self.directory / "config")
         for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION", "GH_TOKEN", "GITHUB_TOKEN"):
@@ -118,6 +134,9 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(any("https://t3.codes/install.sh" in call for call in calls))
         self.assertIn("installer channel=nightly", calls)
+        self.assertTrue(any("https://claude.ai/install.sh" in call for call in calls))
+        self.assertIn("claude installer latest", calls)
+        self.assertLess(calls.index("claude --version"), calls.index("t3 service install"))
         self.assertIn("t3 service install", calls)
         self.assertIn("t3 service status", calls)
         settings = self.home / ".t3/service.env"
@@ -239,6 +258,10 @@ class TaskTests(unittest.TestCase):
         return self.directory / "config/t3code/service.env"
 
     @property
+    def service_path(self):
+        return f"{self.home}/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+    @property
     def drop_in(self):
         return self.directory / "config/systemd/user/t3code.service.d/service-env.conf"
 
@@ -254,7 +277,8 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.stored(), {"AWS_BEARER_TOKEN_BEDROCK": "ABSKtest+key/123=", "AWS_REGION": "us-east-1",
                                          "AWS_DEFAULT_REGION": "us-east-1", "GH_TOKEN": "gho_test1",
                                          "GITHUB_TOKEN": "ghp_test2"})
-        self.assertEqual(self.drop_in.read_text(), f"[Service]\nEnvironmentFile=-{self.environment_file}\n")
+        self.assertEqual(self.drop_in.read_text(), f'[Service]\nEnvironment="PATH={self.service_path}"\n'
+                                                  f"EnvironmentFile=-{self.environment_file}\n")
         reload = calls.index("systemctl --user daemon-reload")
         self.assertLess(reload, calls.index("t3 service install"))
         for secret in ("ABSKtest", "gho_test1", "ghp_test2"):
@@ -272,7 +296,7 @@ class TaskTests(unittest.TestCase):
 
     def test_service_with_current_credentials_needs_no_restart_note(self):
         self.run_task(AWS_BEARER_TOKEN_BEDROCK="ABSKtest", GITHUB_TOKEN="ghp_test")
-        process = subprocess.Popen(["sleep", "30"], env=dict(os.environ, **self.stored()))
+        process = subprocess.Popen(["/bin/sleep", "30"], env=dict(os.environ, PATH=self.service_path, **self.stored()))
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
         result, _ = self.run_task(TEST_MAINPID=str(process.pid))
@@ -297,7 +321,8 @@ class TaskTests(unittest.TestCase):
         self.assertIn("GH_TOKEN and GITHUB_TOKEN are not set", result.stderr)
         self.assertFalse(self.environment_file.exists())
         self.assertTrue(self.drop_in.exists())
-        self.assertNotIn("NOTE:", result.stdout)
+        self.assertIn("needs the updated CLI PATH", result.stdout)
+        self.assertNotIn("lacks the current Devsy credentials", result.stdout)
         self.assertIn("t3 service install", calls)
 
     def test_missing_github_token_warns_but_keeps_bedrock(self):
