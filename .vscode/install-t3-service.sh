@@ -5,7 +5,6 @@ export PATH="${HOME}/.local/bin:${PATH}"
 export T3CODE_CHANNEL="${T3CODE_CHANNEL:-nightly}"
 unit=t3code.service
 cli="${HOME}/.local/bin/t3"
-claude_cli="${HOME}/.local/bin/claude"
 service_path="${HOME}/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 prerequisite='Use the wolfi-systemd devcontainer from https://github.com/joshyorko/work-jatt/issues/5.'
@@ -103,12 +102,7 @@ else
 fi
 [[ -x "${cli}" ]] || fail 'The official installer did not provide ~/.local/bin/t3.'
 
-if [[ ! -x "${claude_cli}" || "$(readlink -f -- "${claude_cli}")" == */Cellar/* ]]; then
-    echo '==> Installing the latest native Claude Code'
-    curl --fail --silent --show-error --location --output "${installer}" https://claude.ai/install.sh
-    /bin/bash "${installer}" latest
-fi
-PATH="${service_path}" "${claude_cli}" --version || fail 'Claude Code could not run from ~/.local/bin.'
+PATH="${service_path}" /bin/bash "${script_dir}/../.devcontainer/scripts/install-claude-code.sh"
 
 # The native service reads this persistent file rather than the IDE task environment.
 "${python}" - <<'PYENV'

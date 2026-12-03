@@ -2,7 +2,7 @@
   "name": "work-jatt",
   "displayName": "Work JATT",
   "publisher": "jyorko",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "engines": {"vscode": "^1.85.0"},
   "extensionKind": ["workspace"],
   "main": "./extension.js",

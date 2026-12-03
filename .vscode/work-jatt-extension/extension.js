@@ -32,18 +32,34 @@ async function pickProjects(root, fullSetup) {
     if (!selection) return undefined;
     if (!selection.folder) return [];
 
-    const folder = selection.folder;
-    const children = await foldersIn(folder);
-    const subfolders = children.map(label => ({ label, project: path.join(folder, label) }));
-    const selected = await vscode.window.showQuickPick([
-        { label: "Add this folder", description: folder, project: folder },
-        ...subfolders,
-    ], {
-        canPickMany: true,
-        title: `Add projects from ${selection.label}`,
-        placeHolder: "Check the folders you want to add, then press Enter",
-    });
-    return selected?.map(item => item.project);
+    let folder = selection.folder;
+    while (true) {
+        const children = (await foldersIn(folder))
+            .map(label => ({ label, folder: path.join(folder, label), description: "Open folder" }));
+        const title = path.relative(root, folder);
+        const choices = [{ label: "$(add) Add this directory", action: "add" }];
+        if (children.length) {
+            choices.push({ label: "$(checklist) Select multiple subfolders", action: "multiple" });
+        }
+        if (folder !== selection.folder) {
+            choices.push({ label: "$(arrow-up) Go up one level", folder: path.dirname(folder) });
+        }
+        const choice = await vscode.window.showQuickPick([...choices, ...children], {
+            title,
+            placeHolder: "Add this directory or open a subfolder",
+        });
+        if (!choice) return undefined;
+        if (choice.action === "add") return [folder];
+        if (choice.action === "multiple") {
+            const checked = await vscode.window.showQuickPick(
+                children.map(({ label, folder }) => ({ label, folder })),
+                { canPickMany: true, title, placeHolder: "Check folders, then press Enter" },
+            );
+            if (checked) return checked.map(item => item.folder);
+        } else {
+            folder = choice.folder;
+        }
+    }
 }
 
 async function showPairingToken() {

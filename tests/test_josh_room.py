@@ -139,6 +139,10 @@ exit 22
         stable.unlink()
         check = self.root / ".devcontainer/scripts/check-review-runtime.sh"
         check.write_text("#!/usr/bin/env bash\nexit 0\n")
+        launcher = self.home / ".local/bin/claude"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text("#!/bin/bash\ntest \"$1\" = --version\n")
+        launcher.chmod(0o755)
         result = self.run_script(".devcontainer/scripts/ensure-review-runtime.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.home / ".vscode-server/extensions").is_dir())

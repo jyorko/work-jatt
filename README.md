@@ -15,8 +15,9 @@ For a new stable installation, run
 `T3CODE_CHANNEL=stable bash .vscode/install-t3-service.sh`.
 The task uses `python3`, or the image's `python3.13` when needed.
 
-The task installs the latest native Claude Code from Anthropic into
-`~/.local/bin/claude` if needed. It keeps an existing native install.
+Dev Container setup installs native Claude Code alongside Codex. It installs
+the latest Claude Code into `~/.local/bin/claude` if needed and keeps an
+existing native install. The T3 service task uses the same installer as a fallback.
 For browser-based sign-in, run `~/.local/bin/claude auth login` inside Work JATT
 as `vscode`. If you inject Claude credentials through Devsy, run the install
 task from that session to pass them to the service.
@@ -26,8 +27,9 @@ If T3 is already running without that PATH, the task prints the restart command.
 Once the service is up, open the VS Code Command Palette and run
 **T3: Set up Work JATT**. The picker checks `~/jatts`, then `jatts/` in the
 open workspace. Set `JATTS_DIR` to check a specific path instead. Choose
-one folder, then check the parent or any immediate subfolders such as
-`icc-ai`. Press Enter to add all checked folders. If no JATT directory exists, VS Code shows the paths
+one folder, then choose **Add this directory**, open a subfolder to browse
+deeper, or choose **Select multiple subfolders** to add several at once.
+If no JATT directory exists, VS Code shows the paths
 it checked. Use **T3: Add JATT Projects** to repeat just the project picker.
 
 Full setup downloads and activates Gainwell Nightly using `gh` credentials

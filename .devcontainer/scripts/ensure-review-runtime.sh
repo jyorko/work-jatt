@@ -8,6 +8,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 /bin/bash "${SCRIPT_DIR}/configure-github-git.sh"
 
 if /bin/bash "${SCRIPT_DIR}/check-review-runtime.sh"; then
+  /bin/bash "${SCRIPT_DIR}/install-claude-code.sh"
   /bin/bash "${SCRIPT_DIR}/prepare-vscode-extensions.sh"
   /bin/bash "${SCRIPT_DIR}/stage-josh-room.sh"
   /bin/bash "${SCRIPT_DIR}/stage-work-jatt-extension.sh"
