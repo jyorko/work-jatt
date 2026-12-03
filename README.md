@@ -17,8 +17,9 @@ The task uses `python3`, or the image's `python3.13` when needed.
 
 The task installs the latest native Claude Code from Anthropic into
 `~/.local/bin/claude` if needed. It keeps an existing native install.
-Sign in inside Work JATT as `vscode` with `~/.local/bin/claude auth login`
-and check with `~/.local/bin/claude auth status`. Homebrew can remain installed.
+For browser-based sign-in, run `~/.local/bin/claude auth login` inside Work JATT
+as `vscode`. If you inject Claude credentials through Devsy, run the install
+task from that session to pass them to the service.
 The T3 systemd drop-in puts `~/.local/bin` before Homebrew on the service PATH.
 If T3 is already running without that PATH, the task prints the restart command.
 
@@ -51,6 +52,10 @@ task's shell keeps its stored copy. Run the task from a Devsy shell, and rerun
 it after a key rotates. It doesn't restart a running service: if the service
 lacks the current values, the task prints the restart command. Restarting ends
 running T3 agent sessions.
+
+The same file carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`,
+and `ANTHROPIC_BEDROCK_BASE_URL` when injected.
 
 T3 runs git with terminal prompts disabled. Devsy's global git credential
 helper answers only while its SSH agent listens, so HTTPS clones of github.com

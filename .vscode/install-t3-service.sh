@@ -129,7 +129,11 @@ PYENV
 config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
 environment_file="${config_home}/t3code/service.env"
 drop_in="${config_home}/systemd/user/${unit}.d/service-env.conf"
-carried_names=(AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_DEFAULT_REGION GH_TOKEN GITHUB_TOKEN)
+carried_names=(
+    AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_DEFAULT_REGION GH_TOKEN GITHUB_TOKEN
+    ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN
+    ANTHROPIC_BASE_URL CLAUDE_CODE_USE_BEDROCK ANTHROPIC_BEDROCK_BASE_URL
+)
 declare -A carried=()
 if [[ -f "${environment_file}" ]]; then
     while IFS= read -r line; do
@@ -138,7 +142,13 @@ if [[ -f "${environment_file}" ]]; then
 fi
 for name in "${carried_names[@]}"; do
     if [[ -n "${!name:-}" ]]; then
-        [[ "${!name}" =~ ^[A-Za-z0-9+/=._-]+$ ]] || \
+        allowed='^[A-Za-z0-9+/=._-]+$'
+        case "${name}" in
+            ANTHROPIC_BASE_URL|ANTHROPIC_BEDROCK_BASE_URL)
+                allowed='^https?://[A-Za-z0-9+/=._:%?&~@,-]+$'
+                ;;
+        esac
+        [[ "${!name}" =~ ${allowed} ]] || \
             fail "${name} has characters a systemd environment file cannot hold."
         carried["${name}"]="${!name}"
     fi

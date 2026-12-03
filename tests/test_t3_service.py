@@ -110,6 +110,9 @@ class TaskTests(unittest.TestCase):
                            FAKE_CLAUDE_INSTALLER=str(self.claude_installer),
                            TMPDIR=str(self.directory))
         environment["XDG_CONFIG_HOME"] = str(self.directory / "config")
+        for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+                     "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL"):
+            environment.pop(name, None)
         for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION", "GH_TOKEN", "GITHUB_TOKEN"):
             environment.pop(name, None)
         environment.update(overrides)
@@ -293,6 +296,18 @@ class TaskTests(unittest.TestCase):
         result, calls = self.run_task(AWS_BEARER_TOKEN_BEDROCK="ABSKtest")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("systemctl --user daemon-reload", calls)
+
+    def test_claude_credentials_and_gateway_reach_the_service_environment(self):
+        settings = {
+            "ANTHROPIC_AUTH_TOKEN": "fixture-claude-token",
+            "ANTHROPIC_BASE_URL": "https://gateway.example:8443/anthropic",
+            "AWS_BEARER_TOKEN_BEDROCK": "fixture-bedrock-token",
+        }
+        result, _ = self.run_task(**settings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name, value in settings.items():
+            self.assertEqual(self.stored()[name], value)
+            self.assertNotIn(value, result.stdout + result.stderr)
 
     def test_service_with_current_credentials_needs_no_restart_note(self):
         self.run_task(AWS_BEARER_TOKEN_BEDROCK="ABSKtest", GITHUB_TOKEN="ghp_test")
