@@ -22,18 +22,19 @@ and check with `~/.local/bin/claude auth status`. Homebrew can remain installed.
 The T3 systemd drop-in puts `~/.local/bin` before Homebrew on the service PATH.
 If T3 is already running without that PATH, the task prints the restart command.
 
-Once the service is up, run **T3: Set up Work JATT** from VS Code. You can
-also run **Set up Work JATT** from this repo's `t3.json` project scripts.
-The task looks in your `~/jatts` directory (override with `JATTS_DIR`) for
-`<folder>/icc-ai` checkouts. It adds the only match automatically or lets you
-choose with Up, Down, and Enter when there are several. The task skips setup
-until you create the directory. Run it again after adding a checkout.
+Once the service is up, open the VS Code Command Palette and run
+**T3: Set up Work JATT**. Choose one folder under `~/jatts` (override with
+`JATTS_DIR`), then add that folder, an immediate subfolder such as `icc-ai`,
+or all immediate subfolders. Setup skips everything if the JATT directory
+is missing. Use **T3: Add JATT Projects** to repeat just the project picker.
 
-The task downloads and activates Gainwell Nightly using `gh` credentials
-with access to the private `jyorko/t3-gainwell-theme` repository. It also
-prints a fresh one-time T3 pairing token and attempts to copy it using the
-terminal's clipboard support. If the terminal blocks clipboard writes,
-copy the printed token directly.
+Full setup downloads and activates Gainwell Nightly using `gh` credentials
+with access to the private `jyorko/t3-gainwell-theme` repository. It shows the
+one-time T3 pairing token and its expiry in VS Code and copies the token to
+your clipboard.
+
+If the command is missing in an existing container, rebuild the Dev Container
+to install the bundled Work JATT extension.
 
 The task preserves existing T3 data and settings. It adds
 `T3CODE_TELEMETRY_ENABLED=false` to `${T3CODE_HOME:-$HOME/.t3}/service.env`

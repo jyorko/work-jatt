@@ -10,15 +10,6 @@
             "runOptions": {"instanceLimit": 1}
         },
         {
-            "label": "T3: Set up Work JATT",
-            "type": "process",
-            "command": "/bin/bash",
-            "args": ["${workspaceFolder}/.vscode/setup-t3-workspace.sh"],
-            "presentation": {"reveal": "always", "focus": true, "panel": "dedicated", "clear": true},
-            "problemMatcher": [],
-            "runOptions": {"instanceLimit": 1}
-        },
-        {
             "label": "Omarchy: Build and start Webtop",
             "type": "process",
             "command": "/bin/bash",

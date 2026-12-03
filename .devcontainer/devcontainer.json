@@ -22,7 +22,8 @@
     "customizations": {
         "vscode": {
             "extensions": [
-                "/home/vscode/.cache/josh-room/josh-room.vsix"
+                "/home/vscode/.cache/josh-room/josh-room.vsix",
+                "/home/vscode/.cache/work-jatt/work-jatt.vsix"
             ]
         }
     },

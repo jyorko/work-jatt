@@ -1,0 +1,15 @@
+{
+  "name": "work-jatt",
+  "displayName": "Work JATT",
+  "publisher": "jyorko",
+  "version": "0.1.0",
+  "engines": {"vscode": "^1.85.0"},
+  "extensionKind": ["workspace"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {"command": "workJatt.setupT3", "title": "T3: Set up Work JATT"},
+      {"command": "workJatt.addProjects", "title": "T3: Add JATT Projects"}
+    ]
+  }
+}

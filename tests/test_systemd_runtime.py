@@ -143,6 +143,7 @@ class SystemdRuntimeTests(unittest.TestCase):
             ("check-review-runtime.sh", "review"),
             ("prepare-vscode-extensions.sh", "prepare"),
             ("stage-josh-room.sh", "extension"),
+            ("stage-work-jatt-extension.sh", "work-jatt-extension"),
             ("configure-codex.sh", "configuration"),
         ):
             (scripts / filename).write_text(
@@ -155,7 +156,8 @@ class SystemdRuntimeTests(unittest.TestCase):
         self.log.unlink()
         result, calls = self.run_script(startup)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["manager", "github", "review", "prepare", "extension", "configuration"])
+        self.assertEqual(calls, ["manager", "github", "review", "prepare", "extension",
+                                 "work-jatt-extension", "configuration"])
 
 
 if __name__ == "__main__":

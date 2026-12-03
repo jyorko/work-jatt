@@ -1,0 +1,148 @@
+const { execFile } = require("node:child_process");
+const { readdir, stat } = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+const { promisify } = require("node:util");
+const vscode = require("vscode");
+
+const exec = promisify(execFile);
+const helper = path.join(__dirname, "setup-t3-workspace.sh");
+
+async function foldersIn(parent) {
+    const entries = await readdir(parent, { withFileTypes: true });
+    return entries.filter(entry => entry.isDirectory())
+        .map(entry => entry.name)
+        .sort((left, right) => left.localeCompare(right));
+}
+
+async function pickProjects(root, fullSetup) {
+    const folderNames = await foldersIn(root);
+    if (!folderNames.length) {
+        void vscode.window.showInformationMessage(`No folders found in ${root}.`);
+        return [];
+    }
+    const choices = folderNames.map(label => ({ label, folder: path.join(root, label) }));
+    if (fullSetup) {
+        choices.push({ label: "Skip adding projects", description: "Continue with theme and pairing" });
+    }
+    const selection = await vscode.window.showQuickPick(choices, {
+        title: "Select a JATT folder",
+        placeHolder: root,
+    });
+    if (!selection) return undefined;
+    if (!selection.folder) return [];
+
+    const folder = selection.folder;
+    const children = await foldersIn(folder);
+    const subfolders = children.map(label => ({ label, projects: [path.join(folder, label)] }));
+    const actions = [{ label: "Add this folder", description: folder, projects: [folder] }];
+    if (subfolders.length > 1) {
+        actions.push({
+            label: "Add all subfolders",
+            description: `${subfolders.length} projects`,
+            projects: subfolders.flatMap(item => item.projects),
+        });
+    }
+    const action = await vscode.window.showQuickPick([...actions, ...subfolders], {
+        title: `Add projects from ${selection.label}`,
+        placeHolder: "Choose a folder or add every immediate subfolder",
+    });
+    return action?.projects;
+}
+
+async function showPairingToken() {
+    let pairing;
+    try {
+        const { stdout } = await exec("/bin/bash", [helper, "pair"]);
+        pairing = JSON.parse(stdout);
+        if (typeof pairing.credential !== "string" || !/^[!-~]+$/.test(pairing.credential) ||
+            typeof pairing.expiresAt !== "string" || !Number.isFinite(Date.parse(pairing.expiresAt))) {
+            throw new Error("Invalid pairing response");
+        }
+    } catch {
+        await vscode.window.showErrorMessage("T3 could not create a pairing token.");
+        return;
+    }
+
+    const { credential, expiresAt } = pairing;
+    let clipboardStatus = "Copied to clipboard.";
+    try {
+        await vscode.env.clipboard.writeText(credential);
+    } catch {
+        clipboardStatus = "Clipboard copy failed. You can select the token in the next field.";
+    }
+    await vscode.window.showInputBox({
+        title: "One-time T3 pairing token",
+        prompt: `Expires ${expiresAt}. ${clipboardStatus}`,
+        value: credential,
+        ignoreFocusOut: true,
+    });
+}
+
+async function runSetup(fullSetup) {
+    const root = path.resolve((process.env.JATTS_DIR || path.join(os.homedir(), "jatts"))
+        .replace(/^~(?=\/|$)/, os.homedir()));
+    try {
+        if (!(await stat(root)).isDirectory()) return;
+    } catch (error) {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return;
+        throw error;
+    }
+
+    const projects = await pickProjects(root, fullSetup);
+    if (projects === undefined || (!fullSetup && !projects.length)) return;
+
+    try {
+        await exec("/bin/bash", [helper, "status"]);
+    } catch {
+        await vscode.window.showErrorMessage("Run the T3: Install and start service task first.");
+        return;
+    }
+
+    await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: fullSetup ? "Setting up Work JATT" : "Adding T3 projects",
+    }, async () => {
+        if (projects.length) {
+            try {
+                await exec("/bin/bash", [helper, "add", ...projects]);
+                void vscode.window.showInformationMessage(
+                    projects.length === 1 ? "T3 project is ready." : `${projects.length} T3 projects are ready.`,
+                );
+            } catch (error) {
+                void vscode.window.showErrorMessage(
+                    `Some T3 projects could not be added. ${error.stderr?.trim() || error.message}`,
+                );
+            }
+        }
+        if (fullSetup) {
+            try {
+                await exec("/bin/bash", [helper, "theme"]);
+            } catch {
+                void vscode.window.showWarningMessage(
+                    "Could not activate Gainwell Nightly. Check that GitHub CLI can access jyorko/t3-gainwell-theme.",
+                );
+            }
+        }
+    });
+    if (fullSetup) await showPairingToken();
+}
+
+function activate(context) {
+    let running = false;
+    for (const [command, fullSetup] of [["workJatt.setupT3", true], ["workJatt.addProjects", false]]) {
+        context.subscriptions.push(vscode.commands.registerCommand(command, async () => {
+            if (running) return;
+            running = true;
+            try {
+                await runSetup(fullSetup);
+            } catch (error) {
+                await vscode.window.showErrorMessage(`Work JATT setup failed. ${error.message}`);
+            } finally {
+                running = false;
+            }
+        }));
+    }
+}
+
+module.exports = { activate };
