@@ -80,13 +80,26 @@ async function showPairingToken() {
 }
 
 async function runSetup(fullSetup) {
-    const root = path.resolve((process.env.JATTS_DIR || path.join(os.homedir(), "jatts"))
-        .replace(/^~(?=\/|$)/, os.homedir()));
-    try {
-        if (!(await stat(root)).isDirectory()) return;
-    } catch (error) {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR") return;
-        throw error;
+    const override = process.env.JATTS_DIR;
+    const candidates = override
+        ? [path.resolve(override.replace(/^~(?=\/|$)/, os.homedir()))]
+        : [path.join(os.homedir(), "jatts"), ...(
+            vscode.workspace.workspaceFolders ?? []
+        ).map(folder => path.join(folder.uri.fsPath, "jatts"))];
+    let root;
+    for (const candidate of candidates) {
+        try {
+            if ((await stat(candidate)).isDirectory()) {
+                root = candidate;
+                break;
+            }
+        } catch (error) {
+            if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+        }
+    }
+    if (!root) {
+        void vscode.window.showWarningMessage(`No JATT folder found. Checked ${candidates.join(", ")}.`);
+        return;
     }
 
     const projects = await pickProjects(root, fullSetup);

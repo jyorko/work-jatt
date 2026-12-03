@@ -23,10 +23,11 @@ The T3 systemd drop-in puts `~/.local/bin` before Homebrew on the service PATH.
 If T3 is already running without that PATH, the task prints the restart command.
 
 Once the service is up, open the VS Code Command Palette and run
-**T3: Set up Work JATT**. Choose one folder under `~/jatts` (override with
-`JATTS_DIR`), then add that folder, an immediate subfolder such as `icc-ai`,
-or all immediate subfolders. Setup skips everything if the JATT directory
-is missing. Use **T3: Add JATT Projects** to repeat just the project picker.
+**T3: Set up Work JATT**. The picker checks `~/jatts`, then `jatts/` in the
+open workspace. Set `JATTS_DIR` to check a specific path instead. Choose
+one folder, then add it, an immediate subfolder such as `icc-ai`, or all
+immediate subfolders. If no JATT directory exists, VS Code shows the paths
+it checked. Use **T3: Add JATT Projects** to repeat just the project picker.
 
 Full setup downloads and activates Gainwell Nightly using `gh` credentials
 with access to the private `jyorko/t3-gainwell-theme` repository. It shows the
