@@ -309,6 +309,18 @@ class TaskTests(unittest.TestCase):
             self.assertEqual(self.stored()[name], value)
             self.assertNotIn(value, result.stdout + result.stderr)
 
+    def test_claude_bedrock_flag_is_diagnosed_and_retained(self):
+        result, _ = self.run_task(AWS_BEARER_TOKEN_BEDROCK="fixture-bedrock-token")
+        self.assertIn("no CLAUDE_CODE_USE_BEDROCK setting", result.stderr)
+        self.assertNotIn("CLAUDE_CODE_USE_BEDROCK", self.stored())
+
+        result, _ = self.run_task(CLAUDE_CODE_USE_BEDROCK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, _ = self.run_task()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored()["CLAUDE_CODE_USE_BEDROCK"], "1")
+        self.assertNotIn("no CLAUDE_CODE_USE_BEDROCK setting", result.stderr)
+
     def test_service_with_current_credentials_needs_no_restart_note(self):
         self.run_task(AWS_BEARER_TOKEN_BEDROCK="ABSKtest", GITHUB_TOKEN="ghp_test")
         process = subprocess.Popen(["/bin/sleep", "30"], env=dict(os.environ, PATH=self.service_path, **self.stored()))

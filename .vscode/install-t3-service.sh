@@ -35,6 +35,10 @@ service_has_environment() {
     for entry in "${entries[@]}"; do
         present["${entry}"]=1
     done
+    if [[ $# -eq 2 ]]; then
+        [[ -n "${present[$2]:-}" ]]
+        return
+    fi
     while IFS= read -r line; do
         [[ -z "${line}" || "${line}" == '#'* || -n "${present["${line}"]:-}" ]] || return 1
     done < "${environment_file}"
@@ -156,6 +160,9 @@ done
 if [[ -n "${carried[AWS_BEARER_TOKEN_BEDROCK]:-}" ]]; then
     : "${carried[AWS_REGION]:=${carried[AWS_DEFAULT_REGION]:-us-east-1}}"
     : "${carried[AWS_DEFAULT_REGION]:=${carried[AWS_REGION]}}"
+    if [[ -z "${carried[CLAUDE_CODE_USE_BEDROCK]:-}" ]]; then
+        echo 'NOTE: T3 has a Bedrock token but no CLAUDE_CODE_USE_BEDROCK setting. If Claude should use Bedrock, run bash .vscode/install-t3-service.sh from the terminal where Claude works, then restart t3code.service.' >&2
+    fi
 else
     echo 'WARNING: AWS_BEARER_TOKEN_BEDROCK is not set, so Codex in T3 cannot reach Bedrock. Rerun from a Devsy shell.' >&2
 fi
@@ -196,7 +203,7 @@ while (( SECONDS < deadline )); do
         diagnostics
         echo "PASS: ${unit} is active as vscode; upstream service setup completed."
         service_pid="$(systemctl --user show "${unit}" --property=MainPID --value)"
-        if ! grep -zFxq -- "PATH=${service_path}" "/proc/${service_pid}/environ" 2>/dev/null; then
+        if ! service_has_environment "${service_pid}" "PATH=${service_path}"; then
             echo "NOTE: The running service needs the updated CLI PATH. Restart it after active sessions finish: systemctl --user restart ${unit}"
         fi
         if [[ -f "${environment_file}" ]] && ! service_has_environment "${service_pid}"; then

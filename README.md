@@ -56,6 +56,11 @@ running T3 agent sessions.
 The same file carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
 `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`,
 and `ANTHROPIC_BEDROCK_BASE_URL` when injected.
+Claude on Bedrock needs `CLAUDE_CODE_USE_BEDROCK=1` in addition to the token
+and region. If the task reports a missing flag, run
+`bash .vscode/install-t3-service.sh` from the terminal where Claude works,
+then restart the service after active sessions finish. The installer keeps
+the captured flag across later runs.
 
 T3 runs git with terminal prompts disabled. Devsy's global git credential
 helper answers only while its SSH agent listens, so HTTPS clones of github.com
