@@ -30,6 +30,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.home = self.root / "home"
         self.home.mkdir()
+        self.cache = self.home / ".cache/work-jatt"
         self.upstream = self.root / "upstream"
         self.checkout_path = self.root / "cache/plugins" / "327d96660f833379076565fe52e79cd6ccd87359"
         self.workflow_root = self.root / "t3/workflows"
@@ -158,6 +159,11 @@ class AgentWorkflowSetupTests(unittest.TestCase):
                 self.claude_known["plugins"] = {"source": source}
                 self._save_claude_files()
                 return subprocess.CompletedProcess(args, 0, "", "")
+            if args[1:4] == ["plugin", "marketplace", "list"]:
+                return self._json_result(args, [{"name": name} for name in self.claude_known])
+            if args[1:3] == ["plugin", "list"]:
+                return self._json_result(args, [{"id": name, "scope": "user"}
+                                                for name in self.claude_settings.get("enabledPlugins", {})])
             if args[1:3] == ["plugin", "install"]:
                 self.claude_settings.setdefault("enabledPlugins", {})["rcc@plugins"] = True
                 self._save_claude_files()
@@ -165,7 +171,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
                 shutil.copytree(self.checkout_path / "plugins/rcc", cache, dirs_exist_ok=True)
                 return subprocess.CompletedProcess(args, 0, "", "")
             if args[1:3] == ["plugin", "uninstall"]:
-                self.claude_settings.setdefault("enabledPlugins", {})["rcc@plugins"] = False
+                self.claude_settings.setdefault("enabledPlugins", {}).pop("rcc@plugins", None)
                 self._save_claude_files()
                 return subprocess.CompletedProcess(args, 0, "", "")
             if args[1:4] == ["plugin", "marketplace", "remove"]:
@@ -192,17 +198,16 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.checkout_path = checkout.path
         return checkout
 
-    def _run_components(self, checkout, state):
+    def _run_components(self, checkout):
         return [
-            setup.ensure_codex(checkout, state["codex"]),
-            setup.ensure_claude(checkout, state["claude"]),
+            setup.ensure_codex(checkout, self.cache),
+            setup.ensure_claude(checkout, self.cache),
             setup.ensure_t3_v2(checkout, self.home / ".cache/work-jatt"),
         ]
 
     def test_reconcile_installs_only_rcc_and_restores_deleted_managed_workflow(self):
         checkout = self._setup_checkout()
-        state = {"codex": {}, "claude": {}}
-        first = self._run_components(checkout, state)
+        first = self._run_components(checkout)
         self.assertEqual([item.state for item in first], ["READY", "READY", "REPAIRED"])
         self.assertEqual([item[3] for item in self.calls if item[:3] == ("codex", "plugin", "add")],
                          ["rcc@plugins"])
@@ -213,7 +218,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         removed = self.workflow_root / "v2/convergence.ts"
         removed.unlink()
         before = len(self.calls)
-        second = self._run_components(self._setup_checkout(), state)
+        second = self._run_components(self._setup_checkout())
         self.assertEqual([item.state for item in second], ["READY", "READY", "REPAIRED"])
         self.assertEqual(removed.read_text(), "// v2/convergence.ts\n")
         repair_calls = self.calls[before:]
@@ -226,7 +231,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
     def test_conflicting_codex_marketplace_and_explicit_disables_are_preserved(self):
         self.codex_marketplaces = [{"name": "plugins", "root": str(self.root / "someone-elses-plugins")}]
         checkout = self._setup_checkout()
-        result = setup.ensure_codex(checkout, {})
+        result = setup.ensure_codex(checkout, self.cache)
         self.assertEqual(result.state, "BLOCKED")
         self.assertFalse(any(call[:4] == ("codex", "plugin", "marketplace", "add") for call in self.calls))
 
@@ -238,7 +243,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
             "source": {"source": "local", "path": str(checkout.path / "plugins/rcc")},
         }]
         before = len(self.calls)
-        result = setup.ensure_codex(checkout, {})
+        result = setup.ensure_codex(checkout, self.cache)
         self.assertEqual(result.state, "SKIPPED")
         self.assertFalse(any(call[:3] == ("codex", "plugin", "add") for call in self.calls[before:]))
         self.assertFalse(any(call[:4] == ("codex", "plugin", "marketplace", "add") for call in self.calls[before:]))
@@ -246,7 +251,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.claude_settings = {"enabledPlugins": {"rcc@plugins": False}}
         self._save_claude_files()
         before = len(self.calls)
-        result = setup.ensure_claude(checkout, {})
+        result = setup.ensure_claude(checkout, self.cache)
         self.assertEqual(result.state, "SKIPPED")
         self.assertFalse(any(
             call[1:4] == ("plugin", "marketplace", "add")
@@ -260,7 +265,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.claude_settings = {"enabledPlugins": {"rcc@another-marketplace": True}}
         self._save_claude_files()
         before = len(self.calls)
-        result = setup.ensure_claude(checkout, {})
+        result = setup.ensure_claude(checkout, self.cache)
         self.assertEqual(result.state, "BLOCKED")
         self.assertFalse(any(
             call[1:4] == ("plugin", "marketplace", "add")
@@ -306,17 +311,10 @@ class AgentWorkflowSetupTests(unittest.TestCase):
             "plugins": {"source": {"source": "directory", "path": changed_source}}
         }
         self._save_claude_files()
-        state = {
-            "schemaVersion": 1,
-            "providers": {
-                "claude": {
-                    "marketplaceOwned": True,
-                    "pluginOwned": True,
-                    "marketplaceRoot": str(checkout.path),
-                }
-            },
-        }
-        result = setup.rollback_provider("Claude Code", state, self.home / ".cache/work-jatt")
+        receipt = setup.ProviderReceipt.load("claude", self.cache)
+        receipt.record("marketplace", checkout.path)
+        receipt.record("plugin", checkout.path)
+        result = setup.rollback_provider("Claude Code", self.cache)
         self.assertEqual(result.state, "BLOCKED")
         self.assertTrue(self.claude_settings["enabledPlugins"]["rcc@plugins"])
         self.assertFalse(any(call[:3] == ("claude", "plugin", "uninstall") for call in self.calls))
@@ -332,6 +330,146 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("Pinned source: BLOCKED", output.getvalue())
         self.assertIn("T3 Workflows: BLOCKED", output.getvalue())
+
+    def test_pin_change_preserves_adopted_file_and_previous_installation(self):
+        checkout = self._setup_checkout()
+        source = checkout.path / "plugins/luna-factory-t3/workflows"
+        adopted = self.workflow_root / setup.V2_FILES[0]
+        adopted.parent.mkdir(parents=True)
+        shutil.copyfile(source / adopted.name, adopted)
+        setup.ensure_t3_v2(checkout, self.cache)
+        originals = {p: (self.workflow_root / p).read_bytes() for p in setup.V2_FILES}
+        for p in setup.V2_FILES:
+            (source / p).write_text("next pin")
+        self.assertEqual(setup.ensure_t3_v2(checkout, self.cache).state, "BLOCKED")
+        self.assertEqual(originals, {p: (self.workflow_root / p).read_bytes() for p in setup.V2_FILES})
+
+    def test_interrupted_workflow_publish_keeps_ownership_on_retry_or_rollback(self):
+        checkout = self._setup_checkout()
+        publish = os.link
+        for retry in (True, False):
+            with self.subTest(retry=retry):
+                def interrupt(src, dst):
+                    if Path(dst).name == "convergence.ts":
+                        raise OSError("simulated interruption after the first file")
+                    publish(src, dst)
+                with patch.object(setup.os, "link", side_effect=interrupt):
+                    self.assertEqual(setup.ensure_t3_v2(checkout, self.cache).state, "BLOCKED")
+                self.assertTrue((self.workflow_root / setup.V2_FILES[0]).exists())
+                if retry:
+                    self.assertEqual(setup.ensure_t3_v2(checkout, self.cache).state, "REPAIRED")
+                self.assertEqual(setup.rollback_workflows(self.cache).state, "READY")
+                self.assertFalse(any((self.workflow_root / p).exists() for p in setup.V2_FILES))
+
+    def test_rollback_preflights_workflow_directories(self):
+        setup.ensure_t3_v2(self._setup_checkout(), self.cache)
+        directory = self.workflow_root / "v2"
+        directory.rename(self.root / "original")
+        directory.symlink_to(self.root / "original", target_is_directory=True)
+        self.assertEqual(setup.rollback_workflows(self.cache).state, "BLOCKED")
+        self.assertTrue(all((self.workflow_root / p).exists() for p in setup.V2_FILES))
+
+    def test_provider_ownership_is_on_disk_before_installation(self):
+        checkout = self._setup_checkout()
+        def interrupt(args, **kwargs):
+            result = self.fake_run(args, **kwargs)
+            if args[:3] == ["codex", "plugin", "add"]:
+                raise KeyboardInterrupt
+            return result
+        with patch.object(setup, "run", side_effect=interrupt), self.assertRaises(KeyboardInterrupt):
+            setup.ensure_codex(checkout, self.cache)
+        self.assertEqual(setup.ensure_codex(checkout, self.cache).state, "READY")
+        self.assertEqual(setup.rollback_provider("Codex", self.cache).state, "READY")
+        self.assertEqual((self.codex_plugins, self.codex_marketplaces), ([], []))
+
+    def test_another_profile_cannot_rollback_the_original_receipt(self):
+        checkout = self._setup_checkout()
+        for cli, name, variable, install in (
+            ("codex", "Codex", "CODEX_HOME", setup.ensure_codex),
+            ("claude", "Claude Code", "CLAUDE_CONFIG_DIR", setup.ensure_claude),
+        ):
+            self.assertEqual(install(checkout, self.cache).state, "READY")
+            with patch.dict(os.environ, {variable: str(self.root / "second")}):
+                before = len(self.calls)
+                self.assertEqual(setup.rollback_provider(name, self.cache).state, "READY")
+                self.assertEqual(self.calls[before:], [])
+            self.assertTrue(setup.ProviderReceipt.load(cli, self.cache).owns("plugin", checkout.path))
+
+    def test_legacy_receipt_requires_its_original_profile_to_be_identified(self):
+        checkout = self._setup_checkout()
+        setup.save_json(self.cache / "setup-state.json", {"schemaVersion": 1, "providers": {
+            "codex": {"marketplaceOwned": True, "pluginOwned": True, "marketplaceRoot": str(checkout.path)},
+        }})
+        self.assertEqual(setup.legacy_provider_receipts(self.cache)[0].state, "SKIPPED")
+        self.assertFalse(setup.ProviderReceipt.load("codex", self.cache).roots)
+        self.assertEqual(setup.legacy_provider_receipts(self.cache, "codex")[0].state, "READY")
+        self.assertTrue(setup.ProviderReceipt.load("codex", self.cache).owns("plugin", checkout.path))
+        self.assertEqual(setup.legacy_provider_receipts(self.cache), [])
+
+    def test_rollback_keeps_provider_opt_outs(self):
+        checkout = self._setup_checkout()
+        setup.ensure_codex(checkout, self.cache)
+        setup.ensure_claude(checkout, self.cache)
+        self.codex_plugins[0]["enabled"] = False
+        self.claude_settings["enabledPlugins"][setup.PLUGIN_ID] = False
+        self._save_claude_files()
+        for name, install in (("Codex", setup.ensure_codex), ("Claude Code", setup.ensure_claude)):
+            self.assertEqual(setup.rollback_provider(name, self.cache).state, "SKIPPED")
+            self.assertEqual(install(checkout, self.cache).state, "SKIPPED")
+
+    def test_codex_repairs_only_an_owned_skill_cache(self):
+        checkout = self._setup_checkout()
+        setup.ensure_codex(checkout, self.cache)
+        skill = self.home / ".codex/plugins/cache/plugins/rcc/0.6.1/skills" / setup.SKILL_FILES[1]
+        skill.unlink()
+        self.assertEqual(setup.ensure_codex(checkout, self.root / "no-receipt").state, "BLOCKED")
+        self.assertFalse(skill.exists())
+        self.assertEqual(setup.ensure_codex(checkout, self.cache).state, "READY")
+        self.assertTrue(skill.is_file())
+
+    def test_mixed_claude_sources_block_before_uninstall(self):
+        checkout = self._setup_checkout()
+        setup.ensure_claude(checkout, self.cache)
+        self.claude_settings["extraKnownMarketplaces"]["plugins"] = {
+            "source": {"source": "directory", "path": str(self.root / "another")},
+        }
+        self._save_claude_files()
+        self.assertEqual(setup.rollback_provider("Claude Code", self.cache).state, "BLOCKED")
+        self.assertTrue(setup.claude_plugin_enabled(self.home))
+
+    def test_claude_reinstalls_after_moving_the_marketplace(self):
+        checkout = self._setup_checkout()
+        setup.ensure_claude(checkout, self.cache)
+        new = self.root / "new-pin"
+        shutil.copytree(checkout.path, new)
+        result = setup.ensure_claude(setup.PinnedCheckout("0" * 40, new), self.cache)
+        self.assertEqual(result.state, "READY", result.detail)
+        self.assertTrue(setup.ProviderReceipt.load("claude", self.cache).owns("plugin", new))
+        self.assertTrue(setup.claude_plugin_enabled(self.home))
+
+    def test_claude_retains_receipt_while_registry_lists_marketplace(self):
+        checkout = self._setup_checkout()
+        setup.ensure_claude(checkout, self.cache)
+        def keep_registration(args, **kwargs):
+            if args[:3] == ["claude", "plugin", "marketplace"] and args[3] == "remove":
+                self.claude_settings["extraKnownMarketplaces"].clear()
+                self._save_claude_files()
+                return subprocess.CompletedProcess(args, 0, "", "")
+            return self.fake_run(args, **kwargs)
+        with patch.object(setup, "run", side_effect=keep_registration):
+            self.assertEqual(setup.rollback_provider("Claude Code", self.cache).state, "BLOCKED")
+        self.assertTrue(setup.ProviderReceipt.load("claude", self.cache).owns("marketplace", checkout.path))
+
+    def test_registration_uses_latest_report_for_the_service_directory(self):
+        event = ("[13:26:26.855] INFO (#503): Workflows registered\n"
+                 f"  {{ directory: '{self.workflow_root}', workflows: [ 'luna-factory-v2@2' ] }}\n")
+        def status(text, fresh=True):
+            return setup.registration_from_log(text, self.workflow_root, 100, 200, fresh)
+        self.assertEqual(status(event), "REGISTERED")
+        self.assertIsNone(status(event, False))
+        self.assertIsNone(status(event.replace(str(self.workflow_root), "/other")))
+        self.assertEqual(status(event + event.replace("luna-factory-v2@2", "another@1")), "ABSENT")
+        self.assertEqual(status(event + "[13:27:00.000] INFO (#504): Workflows are off\n"), "OFF")
 
 
 if __name__ == "__main__":

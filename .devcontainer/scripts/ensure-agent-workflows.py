@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 import fcntl
 import hashlib
 import json
@@ -11,9 +13,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -92,8 +96,17 @@ def save_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
-        staged.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+        with staged.open("w", encoding="utf-8") as output:
+            json.dump(value, output, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
         os.replace(staged, path)
+        directory = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     finally:
         staged.unlink(missing_ok=True)
 
@@ -167,6 +180,45 @@ def canonical_path(value: str | Path) -> Path:
     return Path(value).expanduser().resolve()
 
 
+@dataclass
+class ProviderReceipt:
+    path: Path
+    profile: Path
+    roots: dict[str, str]
+
+    @classmethod
+    def load(cls, cli: str, cache_root: Path) -> ProviderReceipt:
+        variable = "CODEX_HOME" if cli == "codex" else "CLAUDE_CONFIG_DIR"
+        profile = canonical_path(os.environ.get(variable) or home_path() / f".{cli}")
+        key = hashlib.sha256(os.fsencode(profile)).hexdigest()
+        path = cache_root / "provider-state" / f"{cli}-{key}.json"
+        record = load_json(path)
+        if not path.exists():
+            return cls(path, profile, {})
+        if not isinstance(record, dict) or record.get("profile") != str(profile):
+            raise SetupError(f"{cli} ownership receipt does not match the active profile")
+        roots = record.get("roots")
+        if not isinstance(roots, dict) or any(
+            key not in {"marketplace", "plugin"} or not isinstance(root, str) or not Path(root).is_absolute()
+            for key, root in roots.items()
+        ):
+            raise SetupError(f"{cli} ownership receipt has invalid roots")
+        return cls(path, profile, roots)
+
+    def record(self, resource: str, root: Path | None) -> None:
+        roots = dict(self.roots)
+        if root is None:
+            roots.pop(resource, None)
+        else:
+            roots[resource] = str(root)
+        if roots != self.roots:
+            save_json(self.path, {"profile": str(self.profile), "roots": roots})
+            self.roots = roots
+
+    def owns(self, resource: str, root: Path) -> bool:
+        return self.roots.get(resource) == str(root)
+
+
 def parse_json_output(result: subprocess.CompletedProcess[str], label: str) -> dict[str, Any]:
     try:
         value = json.loads(result.stdout)
@@ -177,7 +229,7 @@ def parse_json_output(result: subprocess.CompletedProcess[str], label: str) -> d
     return value
 
 
-def codex_state(home: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def codex_state() -> tuple[dict[str, Any], dict[str, Any]]:
     marketplaces = parse_json_output(
         run(["codex", "plugin", "marketplace", "list", "--json"]),
         "Codex marketplace list",
@@ -210,23 +262,21 @@ def codex_package_path(plugin: dict[str, Any]) -> Path | None:
     return canonical_path(path)
 
 
-def verify_codex_skills(plugin: dict[str, Any], home: Path) -> None:
+def codex_skills_present(plugin: dict[str, Any], profile: Path) -> bool:
     version = str(plugin.get("version", ""))
     if not re.fullmatch(r"[0-9A-Za-z._-]+", version):
         raise SetupError("Codex RCC plugin version is missing")
-    codex_home = canonical_path(os.environ.get("CODEX_HOME", home / ".codex"))
-    skills = codex_home / "plugins/cache/plugins/rcc" / version / "skills"
-    if any(not (skills / skill).is_file() for skill in SKILL_FILES):
-        raise SetupError("Codex RCC is enabled but required cached skills are missing")
+    skills = profile / "plugins/cache/plugins/rcc" / version / "skills"
+    return all((skills / skill).is_file() for skill in SKILL_FILES)
 
 
-def ensure_codex(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentResult:
+def ensure_codex(checkout: PinnedCheckout, cache_root: Path) -> ComponentResult:
     if not shutil.which("codex"):
         return ComponentResult("Codex", "SKIPPED", "codex CLI is not installed")
     try:
         version = run(["codex", "--version"]).stdout.strip()
-        codex_home = home_path()
-        marketplaces, plugins = codex_state(codex_home)
+        receipt = ProviderReceipt.load("codex", cache_root)
+        marketplaces, plugins = codex_state()
         matching_names = [
             item for item in plugins["installed"]
             if item.get("name") == "rcc" and item.get("pluginId") != PLUGIN_ID
@@ -240,8 +290,8 @@ def ensure_codex(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentRe
         if plugin and not plugin.get("enabled", False):
             return ComponentResult("Codex", "SKIPPED", f"{version}; rcc@plugins is explicitly disabled")
         if plugin and codex_package_path(plugin) != checkout.path / PLUGIN_RELATIVE_PATH:
-            old_root = state.get("pluginRoot", state.get("marketplaceRoot"))
-            if not state.get("pluginOwned") or codex_package_path(plugin) != canonical_path(old_root or "") / PLUGIN_RELATIVE_PATH:
+            old_root = receipt.roots.get("plugin")
+            if not old_root or codex_package_path(plugin) != Path(old_root) / PLUGIN_RELATIVE_PATH:
                 raise SetupError("Codex rcc@plugins points to an unmanaged package source")
 
         existing = codex_marketplace_entry(marketplaces)
@@ -252,59 +302,51 @@ def ensure_codex(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentRe
             and canonical_path(existing.get("root", "")) == checkout.path
         ):
             run(["codex", "plugin", "remove", PLUGIN_ID])
-            state["pluginOwned"] = False
+            receipt.record("plugin", None)
             plugin = None
-            installed = []
         if existing and canonical_path(existing.get("root", "")) != checkout.path:
-            old_root = state.get("marketplaceRoot")
-            if not state.get("marketplaceOwned") or existing.get("root") != old_root:
+            old_root = canonical_path(existing["root"])
+            if not receipt.owns("marketplace", old_root):
                 raise SetupError("Codex marketplace plugins points to an unmanaged source")
             dependents = [
                 item for item in plugins["installed"]
                 if item.get("marketplaceName") == MARKETPLACE
             ]
             unmanaged = [item for item in dependents if item.get("pluginId") != PLUGIN_ID]
-            if unmanaged or (plugin and not state.get("pluginOwned")):
+            if unmanaged or (plugin and not receipt.owns("plugin", old_root)):
                 raise SetupError("Codex marketplace plugins has unmanaged installed plugins")
             if plugin:
                 run(["codex", "plugin", "remove", PLUGIN_ID])
-                state["pluginOwned"] = False
+                receipt.record("plugin", None)
                 plugin = None
-                installed = []
             run(["codex", "plugin", "marketplace", "remove", MARKETPLACE])
-            state["marketplaceOwned"] = False
+            receipt.record("marketplace", None)
             existing = None
 
         if not existing:
+            receipt.record("marketplace", checkout.path)
             run(["codex", "plugin", "marketplace", "add", str(checkout.path), "--json"])
-            state["marketplaceOwned"] = True
-            state["marketplaceRoot"] = str(checkout.path)
-            marketplaces, _ = codex_state(codex_home)
+            marketplaces, _ = codex_state()
             existing = codex_marketplace_entry(marketplaces)
             if existing is None or canonical_path(existing.get("root", "")) != checkout.path:
                 raise SetupError("Codex did not register the pinned plugins marketplace")
-        else:
-            state.setdefault("marketplaceOwned", False)
-            state["marketplaceRoot"] = str(checkout.path)
-
-        if installed:
-            if codex_package_path(plugin) != checkout.path / PLUGIN_RELATIVE_PATH:
-                raise SetupError("Codex rcc@plugins points to an unmanaged package source")
-        else:
+        if plugin and not codex_skills_present(plugin, receipt.profile):
+            if not receipt.owns("plugin", checkout.path):
+                raise SetupError("Codex RCC skills are missing from an unmanaged installation")
+            run(["codex", "plugin", "remove", PLUGIN_ID])
+            plugin = None
+        if plugin is None:
+            receipt.record("plugin", checkout.path)
             run(["codex", "plugin", "add", PLUGIN_ID, "--json"])
-            state["pluginOwned"] = True
-            state["marketplaceOwned"] = state.get("marketplaceOwned", False)
-            marketplaces, plugins = codex_state(codex_home)
+            _, plugins = codex_state()
             installed = [item for item in plugins["installed"] if item.get("pluginId") == PLUGIN_ID]
             if len(installed) != 1 or not installed[0].get("enabled", False):
                 raise SetupError("Codex did not enable rcc@plugins")
             plugin = installed[0]
-            state["pluginRoot"] = str(checkout.path)
-        verify_codex_skills(plugin, codex_home)
-        state["marketplaceRoot"] = str(checkout.path)
-        state.setdefault("pluginRoot", str(checkout.path))
+        if codex_package_path(plugin) != checkout.path / PLUGIN_RELATIVE_PATH or not codex_skills_present(plugin, receipt.profile):
+            raise SetupError("Codex did not install the pinned RCC skills")
         return ComponentResult("Codex", "READY", f"{version}; plugins marketplace registered and RCC skills are enabled")
-    except (SetupError, OSError, TypeError, ValueError) as exc:
+    except (SetupError, OSError, KeyError, TypeError, ValueError) as exc:
         return ComponentResult("Codex", "BLOCKED", str(exc))
 
 
@@ -380,7 +422,28 @@ def claude_help_supports_user_scope() -> bool:
     )
 
 
-def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentResult:
+def claude_has_dependents() -> bool:
+    installed = json.loads(run(["claude", "plugin", "list", "--json"]).stdout)
+    if not isinstance(installed, list):
+        raise SetupError("Claude plugin list has an unexpected shape")
+    return any(
+        item["id"].endswith(f"@{MARKETPLACE}") and (item["id"] != PLUGIN_ID or item.get("scope") != "user")
+        for item in installed
+    )
+
+
+def remove_claude_marketplace(home: Path, receipt: ProviderReceipt) -> None:
+    if MARKETPLACE in load_json(settings_path(home)).get("extraKnownMarketplaces", {}):
+        run(["claude", "plugin", "marketplace", "remove", MARKETPLACE, "--scope", "user"])
+    listed = json.loads(run(["claude", "plugin", "marketplace", "list", "--json"]).stdout)
+    if not isinstance(listed, list):
+        raise SetupError("Claude marketplace list has an unexpected shape")
+    if claude_marketplace_sources(home) or any(item["name"] == MARKETPLACE for item in listed):
+        raise SetupError("Claude still lists the marketplace after user-scope removal; ownership retained")
+    receipt.record("marketplace", None)
+
+
+def ensure_claude(checkout: PinnedCheckout, cache_root: Path) -> ComponentResult:
     if not shutil.which("claude"):
         return ComponentResult("Claude Code", "SKIPPED", "claude CLI is not installed")
     try:
@@ -388,6 +451,7 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
         if not claude_help_supports_user_scope():
             raise SetupError("installed Claude CLI does not document unattended user-scope plugin commands")
         home = home_path()
+        receipt = ProviderReceipt.load("claude", cache_root)
         enabled = claude_plugin_enabled(home)
         if enabled is False:
             return ComponentResult("Claude Code", "SKIPPED", f"{version}; rcc@plugins is explicitly disabled")
@@ -406,24 +470,21 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
         if any(path is None for path in source_paths):
             raise SetupError("Claude marketplace plugins has an unknown source")
         if source_paths and any(path != checkout.path for path in source_paths):
-            old_path = state.get("marketplaceRoot")
-            if not state.get("marketplaceOwned") or any(str(path) != old_path for path in source_paths):
+            old_path = source_paths[0]
+            if not receipt.owns("marketplace", old_path) or any(path != old_path for path in source_paths):
                 raise SetupError("Claude marketplace plugins points to an unmanaged source")
-            enabled_before_update = claude_plugin_enabled(home)
-            if enabled_before_update is True and state.get("pluginOwned"):
+            if claude_has_dependents():
+                raise SetupError("Claude marketplace plugins has other installed plugins")
+            if enabled is True:
+                if not receipt.owns("plugin", old_path):
+                    raise SetupError("Claude RCC is installed from an unmanaged marketplace source")
                 run(["claude", "plugin", "uninstall", PLUGIN_ID, "--scope", "user"])
-                state["pluginOwned"] = False
-            elif enabled_before_update is True:
-                raise SetupError("Claude RCC is installed from an unmanaged marketplace source")
-            elif enabled_before_update is False:
-                raise SetupError("Claude RCC is explicitly disabled; preserving that setting")
-            run(["claude", "plugin", "marketplace", "remove", MARKETPLACE, "--scope", "user"])
-            state["marketplaceOwned"] = False
+                receipt.record("plugin", None)
+            remove_claude_marketplace(home, receipt)
             current_sources = []
         if not current_sources:
+            receipt.record("marketplace", checkout.path)
             run(["claude", "plugin", "marketplace", "add", str(checkout.path), "--scope", "user"])
-            state["marketplaceOwned"] = True
-            state["marketplaceRoot"] = str(checkout.path)
             current_sources = claude_marketplace_sources(home)
             source_paths = [claude_source_path(item) for item in current_sources]
             if not source_paths or any(path != checkout.path for path in source_paths):
@@ -431,57 +492,152 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
         manifest = load_json(checkout.path / PLUGIN_RELATIVE_PATH / "plugin.json")
         plugin_version = str(manifest.get("version", ""))
         skills_present = claude_skills_present(home, plugin_version)
+        enabled = claude_plugin_enabled(home)
+        if enabled is False:
+            return ComponentResult("Claude Code", "SKIPPED", f"{version}; rcc@plugins is explicitly disabled")
         if enabled is True and not skills_present:
-            if not state.get("pluginOwned"):
+            if not receipt.owns("plugin", checkout.path):
                 raise SetupError("Claude RCC skills are missing from an unmanaged installation")
             run(["claude", "plugin", "uninstall", PLUGIN_ID, "--scope", "user"])
             enabled = None
         if enabled is not True or not skills_present:
+            receipt.record("plugin", checkout.path)
             run(["claude", "plugin", "install", PLUGIN_ID, "--scope", "user"])
-            if enabled is not True:
-                state["pluginOwned"] = True
         if claude_plugin_enabled(home) is not True or not claude_skills_present(home, plugin_version):
             raise SetupError("Claude did not enable RCC or expose its required skills")
-        state["marketplaceRoot"] = str(checkout.path)
         return ComponentResult("Claude Code", "READY", f"{version}; plugins marketplace registered and RCC skills are enabled")
-    except (SetupError, OSError, TypeError, ValueError) as exc:
+    except (SetupError, OSError, KeyError, TypeError, ValueError) as exc:
         return ComponentResult("Claude Code", "BLOCKED", str(exc))
 
 
-def workflows_dir() -> Path:
-    settings = os.environ
+def service_pid() -> int | None:
     try:
-        result = run(
-            ["systemctl", "--user", "show", "t3code.service", "--property=MainPID", "--value"],
-            timeout=5,
-            allow_failure=True,
-        )
-        pid = result.stdout.strip()
-        if result.returncode == 0 and re.fullmatch(r"[1-9][0-9]*", pid):
-            names = {b"T3CODE_WORKFLOWS", b"T3CODE_HOME", b"HOME"}
-            entries = (Path("/proc") / pid / "environ").read_bytes().split(b"\0")
-            settings = {
-                os.fsdecode(name): os.fsdecode(value)
-                for entry in entries
-                for name, _, value in [entry.partition(b"=")]
-                if name in names
-            }
-    except (OSError, SetupError):
-        pass
+        result = run(["systemctl", "--user", "show", "t3code.service", "--property=MainPID", "--value"],
+                     timeout=5, allow_failure=True)
+    except SetupError:
+        return None
+    pid = result.stdout.strip()
+    return int(pid) if result.returncode == 0 and pid.isdecimal() else None
 
-    configured = settings.get("T3CODE_WORKFLOWS")
-    if configured:
-        return canonical_path(configured)
+
+def workflow_paths(pid: int | None = None) -> tuple[Path, Path]:
+    settings = os.environ
+    if pid:
+        names = {b"T3CODE_WORKFLOWS", b"T3CODE_HOME", b"HOME"}
+        entries = (Path("/proc") / str(pid) / "environ").read_bytes().split(b"\0")
+        settings = {
+            os.fsdecode(name): os.fsdecode(value)
+            for entry in entries
+            for name, _, value in [entry.partition(b"=")]
+            if name in names
+        }
+
     service_home = Path(settings.get("HOME") or home_path())
-    t3_home = Path(settings.get("T3CODE_HOME") or service_home / ".t3").expanduser()
-    return (t3_home / "workflows").resolve()
+    t3_home = canonical_path(settings.get("T3CODE_HOME") or service_home / ".t3")
+    root = canonical_path(settings.get("T3CODE_WORKFLOWS") or t3_home / "workflows")
+    return root, t3_home / "userdata/settings.json"
+
+
+_T3_EVENT = re.compile(r"^\[(\d\d:\d\d:\d\d\.\d{3})\] \w+ \(#\d+\): ([^\r\n]+)", re.M)
+
+
+def registration_from_log(text: str, root: Path, started: float, modified: float, fresh: bool) -> str | None:
+    """Read the packaged T3 logger's records, including multiline registry lists."""
+    text = re.sub(r"\x1b\[[\d;]*m", "", text)
+    events = list(_T3_EVENT.finditer(text))
+    status = None
+    current = fresh
+    for index, event in enumerate(events):
+        message = event[2].strip()
+        if message == "Running database migrations":
+            clock = datetime.strptime(event[1], "%H:%M:%S.%f").time()
+            start = datetime.fromtimestamp(started)
+            stamp = datetime.combine(start.date(), clock)
+            if stamp < start - timedelta(hours=12):
+                stamp += timedelta(days=1)
+            # The native service appends to a log shared by prior invocations.
+            current = fresh or (started <= modified and -0.1 <= stamp.timestamp() - started <= 120)
+            status = None
+        if not current:
+            continue
+        if message in {"Workflows are off", "Workflows did not start"}:
+            status = "OFF"
+        elif message == "Workflows are on" and status == "OFF":
+            status = None
+        elif message == "Workflows registered":
+            end = events[index + 1].start() if index + 1 < len(events) else len(text)
+            body = text[event.end():end]
+            status = None
+            directory = re.search(r"""directory:\s*(['"])(.*?)\1""", body)
+            tags = re.search(r"workflows:\s*\[([^]]*)\]", body, re.S)
+            if directory and directory[2] == str(root) and tags:
+                status = "REGISTERED" if re.search(r"""['"]luna-factory-v2@\d+['"]""", tags[1]) else "ABSENT"
+        elif message in {"Workflow definitions have problems", "Some workflow definition changes were not taken"}:
+            status = None
+    return status
+
+
+def workflow_registration(pid: int | None, root: Path, before: os.stat_result | None, changed: bool) -> ComponentResult:
+    name = "T3 registration"
+    if not pid:
+        return ComponentResult(name, "INACTIVE" if pid == 0 else "UNVERIFIED", "no running service PID was reported")
+    try:
+        proc = Path("/proc") / str(pid)
+        ticks = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])
+        started = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + ticks / os.sysconf("SC_CLK_TCK")
+        log = proc / "fd/1"
+        if not stat.S_ISREG(log.stat().st_mode):
+            raise SetupError("service output is not a regular log file")
+        deadline = time.monotonic() + (2 if changed else 0)
+        while True:
+            with log.open("rb") as source:
+                info = os.fstat(source.fileno())
+                offset = max(0, info.st_size - 1024 * 1024)
+                fresh = changed and before is not None and os.path.samestat(before, info)
+                if fresh:
+                    offset = max(offset, before.st_size)
+                source.seek(offset)
+                status = registration_from_log(source.read(1024 * 1024).decode(errors="replace"),
+                                               root, started, info.st_mtime, fresh)
+            if status or time.monotonic() >= deadline:
+                break
+            time.sleep(0.15)
+        if service_pid() == pid:
+            if status:
+                return ComponentResult(name, status, f"latest workflow report from t3code.service PID {pid}")
+            _, config = workflow_paths(pid)
+            settings = load_json(config)
+            if isinstance(settings, dict) and settings.get("workflowsEnabled") is False:
+                return ComponentResult(name, "CONFIGURED_OFF", "Workflows is disabled in the service's settings")
+    except (OSError, ValueError, SetupError) as exc:
+        return ComponentResult(name, "UNVERIFIED", str(exc))
+    return ComponentResult(name, "UNVERIFIED", "no matching registration report from the running service")
+
+
+def setup_workflows(checkout: PinnedCheckout, cache_root: Path) -> list[ComponentResult]:
+    pid = service_pid()
+    try:
+        root, _ = workflow_paths(pid)
+    except OSError:
+        return [ComponentResult("T3 Workflows", "BLOCKED", "could not read the running service's workflow location"),
+                ComponentResult("T3 registration", "UNVERIFIED", "service environment unavailable")]
+    try:
+        before = (Path("/proc") / str(pid) / "fd/1").stat() if pid else None
+    except OSError:
+        before = None
+    staged = ensure_t3_v2(checkout, cache_root, root)
+    return [staged, workflow_registration(pid, root, before, staged.state == "REPAIRED")]
 
 
 def file_hash(path: Path) -> str:
-    digest = hashlib.sha256()
     with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
+        return stream_hash(source)
+
+
+def stream_hash(source) -> str:
+    digest = hashlib.sha256()
+    for block in iter(lambda: source.read(1024 * 1024), b""):
+        digest.update(block)
     return digest.hexdigest()
 
 
@@ -522,17 +678,20 @@ def load_workflow_receipt(path: Path, workflow_root: Path) -> dict[str, Any] | N
     if not isinstance(files, dict) or set(files) != {str(path) for path in V2_FILES}:
         raise SetupError("Luna Factory V2 ownership receipt has an unexpected file list")
     for metadata in files.values():
-        if not isinstance(metadata, dict) or not re.fullmatch(r"[0-9a-f]{64}", str(metadata.get("sha256", ""))):
+        if not isinstance(metadata, dict) or any(
+            not re.fullmatch(r"[0-9a-f]{64}", str(digest))
+            for digest in (metadata.get("sha256"), metadata.get("previousSha256", metadata.get("sha256")))
+        ):
             raise SetupError("Luna Factory V2 ownership receipt has an invalid digest")
         if not isinstance(metadata.get("createdByWorkJatt"), bool):
             raise SetupError("Luna Factory V2 ownership receipt has invalid ownership state")
     return receipt
 
 
-def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path) -> ComponentResult:
-    root = workflows_dir()
-    receipt_path = workflow_state_path(root, cache_root)
+def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path, root: Path | None = None) -> ComponentResult:
     try:
+        root = root or workflow_paths()[0]
+        receipt_path = workflow_state_path(root, cache_root)
         staged = staged_v2_files(checkout)
         receipt = load_workflow_receipt(receipt_path, root)
         previous = receipt["files"] if receipt else {}
@@ -541,21 +700,28 @@ def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path) -> ComponentResult:
             for relative, content in staged.items()
         }
         destinations = {relative: root / relative for relative in staged}
-        existed_before = {relative: destination.exists() for relative, destination in destinations.items()}
-
+        files = {}
+        missing = set()
         for relative, destination in destinations.items():
-            if destination.is_symlink():
-                raise SetupError(f"{relative} is a symlink; preserving it")
-            if not destination.exists():
-                if receipt and not previous[relative]["createdByWorkJatt"]:
+            if destination.parent.resolve() != destination.parent or destination.is_symlink():
+                raise SetupError(f"{relative} uses a symlink; preserving it")
+            old = previous.get(relative, {})
+            present = destination.exists()
+            owned = old.get("createdByWorkJatt", not present)
+            expected = expected_hashes[relative]
+            files[relative] = {"sha256": expected, "createdByWorkJatt": owned}
+            if not present:
+                if not owned:
                     raise SetupError(f"{relative} is missing but was not created by Work-JATT; preserving ownership")
+                missing.add(relative)
                 continue
             current_hash = file_hash(destination)
-            allowed_hashes = {expected_hashes[relative]}
-            if relative in previous:
-                allowed_hashes.add(previous[relative]["sha256"])
-            if current_hash not in allowed_hashes:
-                raise SetupError(f"{relative} has unowned content; preserving it")
+            if "creatingInode" in old and inode_id(destination.stat()) != old["creatingInode"]:
+                owned = files[relative]["createdByWorkJatt"] = False
+            if current_hash != expected:
+                if not owned or current_hash not in (old.get("sha256"), old.get("previousSha256")):
+                    raise SetupError(f"{relative} has unowned content; preserving it")
+                files[relative]["previousSha256"] = current_hash
 
         for relative in V2_FILES:
             parent = (root / relative).parent
@@ -563,11 +729,11 @@ def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path) -> ComponentResult:
                 raise SetupError(f"{parent.name} is a symlink; preserving it")
             parent.mkdir(parents=True, exist_ok=True)
 
-        changed = False
         temporaries: dict[str, Path] = {}
+        intent = {"schemaVersion": 1, "revision": checkout.revision, "workflowRoot": str(root), "files": files}
         try:
             for relative, destination in destinations.items():
-                if destination.exists() and file_hash(destination) == expected_hashes[relative]:
+                if relative not in missing and "previousSha256" not in files[relative]:
                     continue
                 with tempfile.NamedTemporaryFile(
                     mode="wb",
@@ -576,43 +742,40 @@ def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path) -> ComponentResult:
                     delete=False,
                 ) as staged_file:
                     staged_file.write(staged[relative])
+                    staged_file.flush()
+                    os.fsync(staged_file.fileno())
                     temporaries[relative] = Path(staged_file.name)
                 os.chmod(temporaries[relative], 0o644)
+                if relative in missing:
+                    files[relative]["creatingInode"] = inode_id(temporaries[relative].stat())
+            if intent != receipt:
+                save_json(receipt_path, intent)
             for relative, temporary in temporaries.items():
-                os.replace(temporary, destinations[relative])
-                changed = True
+                destination = destinations[relative]
+                if relative in missing:
+                    os.link(temporary, destination)
+                elif file_hash(destination) == files[relative]["previousSha256"]:
+                    os.replace(temporary, destination)
+                else:
+                    raise SetupError(f"{relative} changed during setup; preserving it")
         finally:
             for temporary in temporaries.values():
                 temporary.unlink(missing_ok=True)
 
-        file_state = {}
         for relative, destination in destinations.items():
             if file_hash(destination) != expected_hashes[relative]:
                 raise SetupError(f"{relative} did not match the pinned workflow")
-            created = bool(previous.get(relative, {}).get("createdByWorkJatt", False))
-            if not receipt and not existed_before[relative]:
-                created = True
-            file_state[relative] = {
-                "sha256": expected_hashes[relative],
-                "createdByWorkJatt": created,
-            }
-        save_json(
-            receipt_path,
-            {
-                "schemaVersion": 1,
-                "revision": checkout.revision,
-                "workflowRoot": str(root),
-                "files": file_state,
-            },
-        )
-        detail = f"three pinned files staged in {root}; setup did not start or restart T3"
-        return ComponentResult("T3 Workflows", "REPAIRED" if changed else "READY", detail)
+            files[relative].pop("previousSha256", None)
+            files[relative].pop("creatingInode", None)
+        if temporaries:
+            save_json(receipt_path, intent)
+        return ComponentResult("T3 Workflows", "REPAIRED" if temporaries else "READY", f"three pinned files staged in {root}")
     except (OSError, SetupError) as exc:
         return ComponentResult("T3 Workflows", "BLOCKED", str(exc))
 
 
-def provider_state_path(cache_root: Path) -> Path:
-    return cache_root / "setup-state.json"
+def inode_id(info: os.stat_result) -> list[int]:
+    return [info.st_dev, info.st_ino]
 
 
 def load_provider_state(path: Path) -> dict[str, Any]:
@@ -627,115 +790,150 @@ def load_provider_state(path: Path) -> dict[str, Any]:
     return value
 
 
+def legacy_provider_receipts(cache_root: Path, bind: str | None = None) -> list[ComponentResult]:
+    legacy_path = cache_root / "setup-state.json"
+    state = load_provider_state(legacy_path)
+    results = []
+    for cli, old in list(state.get("providers", {}).items()):
+        if cli not in {"codex", "claude"} or not isinstance(old, dict):
+            raise SetupError("unknown provider in legacy ownership receipt")
+        roots = {}
+        if old.get("marketplaceOwned"):
+            roots["marketplace"] = old.get("marketplaceRoot")
+        if old.get("pluginOwned"):
+            roots["plugin"] = old.get("pluginRoot", old.get("marketplaceRoot"))
+        if not roots:
+            continue
+        if cli != bind:
+            results.append(ComponentResult(
+                f"Legacy {cli} receipt", "SKIPPED", "the original profile was not recorded",
+                f"From the original profile, run {REPAIR} --bind-legacy-profile {cli}",
+            ))
+            continue
+        receipt = ProviderReceipt.load(cli, cache_root)
+        for key, root in roots.items():
+            if not isinstance(root, str) or not Path(root).is_absolute() or receipt.roots.get(key, root) != root:
+                raise SetupError("legacy provider ownership conflicts with the current receipt")
+        for key, root in roots.items():
+            receipt.record(key, Path(root))
+        del state["providers"][cli]
+        save_json(legacy_path, state)
+        results.append(ComponentResult(cli, "READY", f"bound legacy ownership to {receipt.profile}"))
+    return results
+
+
+@contextmanager
+def open_workflow_parent(parent: Path):
+    # Pin every directory by descriptor so a relink cannot redirect an unlink.
+    if not parent.is_absolute() or ".." in parent.parts:
+        raise SetupError("workflow receipt contains an invalid path")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as stack:
+        fd = os.open(parent.anchor, flags)
+        stack.callback(os.close, fd)
+        for part in parent.parts[1:]:
+            fd = os.open(part, flags, dir_fd=fd)
+            stack.callback(os.close, fd)
+        yield fd
+
+
 def rollback_workflows(cache_root: Path) -> ComponentResult:
-    workflow_state_dir = cache_root / "workflow-state"
-    if not workflow_state_dir.exists():
-        return ComponentResult("T3 Workflows", "READY", "no Work-JATT-owned workflow files")
     try:
-        for receipt_path in workflow_state_dir.glob("luna-factory-v2-*.json"):
-            receipt = load_json(receipt_path)
-            if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1:
-                raise SetupError(f"{receipt_path.name} is invalid; preserving workflow files")
-            root = Path(str(receipt.get("workflowRoot", "")))
-            files = receipt.get("files", {})
-            if not isinstance(files, dict):
-                raise SetupError(f"{receipt_path.name} is invalid; preserving workflow files")
-            for relative, metadata in files.items():
-                if relative not in {str(path) for path in V2_FILES} or not isinstance(metadata, dict):
-                    raise SetupError(f"{receipt_path.name} has an unexpected file list")
-                if not metadata.get("createdByWorkJatt"):
-                    continue
-                target = root / relative
-                if not target.exists():
-                    continue
-                if target.is_symlink() or file_hash(target) != metadata.get("sha256"):
-                    raise SetupError(f"{relative} changed since Work-JATT installed it; preserving it")
-                target.unlink()
+        for receipt_path in (cache_root / "workflow-state").glob("luna-factory-v2-*.json"):
+            data = load_json(receipt_path)
+            if not isinstance(data, dict) or not isinstance(data.get("workflowRoot"), str):
+                raise SetupError("invalid workflow receipt")
+            root = Path(data["workflowRoot"])
+            if not root.is_absolute() or workflow_state_path(root, cache_root) != receipt_path:
+                raise SetupError("workflow receipt does not match its directory")
+            receipt = load_workflow_receipt(receipt_path, root)
+            with ExitStack() as stack:
+                removals = []
+                for relative, meta in receipt["files"].items():
+                    if not meta["createdByWorkJatt"]:
+                        continue
+                    target = root / relative
+                    try:
+                        parent = stack.enter_context(open_workflow_parent(target.parent))
+                        fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    except FileNotFoundError:
+                        continue
+                    with os.fdopen(fd, "rb") as source:
+                        info = os.fstat(fd)
+                        if not stat.S_ISREG(info.st_mode):
+                            raise SetupError(f"{relative} is no longer a regular file")
+                        if "creatingInode" in meta and inode_id(info) != meta["creatingInode"]:
+                            continue  # A user's file won the race with the pending creation.
+                        digest = stream_hash(source)
+                        if digest not in (meta["sha256"], meta.get("previousSha256")):
+                            raise SetupError(f"{relative} changed since installation; preserving it")
+                        removals.append((parent, target.name, info))
+                for parent, name, info in removals:
+                    current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if inode_id(current) != inode_id(info) or current.st_ctime_ns != info.st_ctime_ns:
+                        raise SetupError(f"{name} changed during rollback; preserving it")
+                    os.unlink(name, dir_fd=parent)
             receipt_path.unlink()
-        return ComponentResult("T3 Workflows", "READY", "removed only unchanged files created by Work-JATT")
+        return ComponentResult("T3 Workflows", "READY", "removed unchanged files created by Work-JATT")
     except (OSError, SetupError) as exc:
         return ComponentResult("T3 Workflows", "BLOCKED", str(exc))
 
 
-def rollback_provider(name: str, state: dict[str, Any], cache_root: Path) -> ComponentResult:
+def rollback_provider(name: str, cache_root: Path) -> ComponentResult:
     cli = "codex" if name == "Codex" else "claude"
-    details = state.get("providers", {}).get(cli, {})
-    if not details.get("marketplaceOwned") and not details.get("pluginOwned"):
-        return ComponentResult(name, "READY", "no provider state recorded as Work-JATT-owned")
-    if not shutil.which(cli):
-        return ComponentResult(name, "BLOCKED", f"{cli} CLI is missing; recorded state was preserved")
     try:
-        root = details.get("marketplaceRoot")
-        current_sources = []
+        receipt = ProviderReceipt.load(cli, cache_root)
+        if not receipt.roots:
+            return ComponentResult(name, "READY", "no owned entries in this profile")
+        if not shutil.which(cli):
+            raise SetupError(f"{cli} CLI is missing; recorded state was preserved")
+        market = receipt.roots.get("marketplace")
+        package = receipt.roots.get("plugin")
         if cli == "codex":
-            marketplaces, plugins = codex_state(home_path())
-            current_sources = [
-                item for item in marketplaces["marketplaces"]
-                if item.get("name") == MARKETPLACE
-                and canonical_path(item.get("root", "")) == canonical_path(root or "")
-            ]
-            if details.get("pluginOwned"):
-                installed = [item for item in plugins["installed"] if item.get("pluginId") == PLUGIN_ID]
-                if installed:
-                    source = installed[0].get("source", {})
-                    if source.get("source") != "local" or canonical_path(source.get("path", "")) != canonical_path(root or "") / PLUGIN_RELATIVE_PATH:
-                        raise SetupError("Codex RCC source changed; preserving it")
-                    run(["codex", "plugin", "remove", PLUGIN_ID])
-            if details.get("marketplaceOwned") and current_sources:
-                _, plugins = codex_state(home_path())
-                dependents = [
-                    item for item in plugins["installed"]
-                    if item.get("marketplaceName") == MARKETPLACE
-                ]
-                if dependents:
+            marketplaces, plugins = codex_state()
+            entry = codex_marketplace_entry(marketplaces)
+            if market and entry and canonical_path(entry["root"]) != Path(market):
+                raise SetupError("Codex marketplace source changed; preserving it")
+            installed = [item for item in plugins["installed"] if item.get("pluginId") == PLUGIN_ID]
+            if any(not item.get("enabled") for item in installed):
+                return ComponentResult(name, "SKIPPED", "preserved explicitly disabled RCC and its marketplace")
+            if package and installed:
+                if len(installed) != 1 or codex_package_path(installed[0]) != Path(package) / PLUGIN_RELATIVE_PATH:
+                    raise SetupError("Codex RCC source changed; preserving it")
+                run(["codex", "plugin", "remove", PLUGIN_ID])
+                _, plugins = codex_state()
+                if any(item.get("pluginId") == PLUGIN_ID for item in plugins["installed"]):
+                    raise SetupError("Codex still lists RCC after removal")
+            receipt.record("plugin", None)
+            if market and entry:
+                if any(item.get("marketplaceName") == MARKETPLACE for item in plugins["installed"]):
                     raise SetupError("Codex marketplace has other installed plugins; preserving it")
                 run(["codex", "plugin", "marketplace", "remove", MARKETPLACE])
+                if codex_marketplace_entry(codex_state()[0]):
+                    raise SetupError("Codex still lists the marketplace after removal")
         else:
             home = home_path()
-            source_entries = claude_marketplace_sources(home)
-            source_paths = [claude_source_path(source) for source in source_entries]
-            if any(path is None for path in source_paths):
-                raise SetupError("Claude marketplace source is unknown; preserving it")
-            expected_root = canonical_path(root) if root else None
-            current_sources = [path for path in source_paths if path == expected_root]
-            if details.get("pluginOwned") and claude_plugin_enabled(home) is not None:
-                if not current_sources:
-                    raise SetupError("Claude RCC marketplace source changed; preserving it")
-                if not claude_help_supports_user_scope():
-                    raise SetupError("Claude CLI no longer documents user-scope plugin commands")
-                uninstall_help = run(
-                    ["claude", "plugin", "uninstall", "--help"],
-                    allow_failure=True,
-                )
-                if uninstall_help.returncode != 0 or "--scope" not in uninstall_help.stdout or "user" not in uninstall_help.stdout.lower():
-                    raise SetupError("Claude CLI does not support user-scope plugin removal")
+            sources = [claude_source_path(item) for item in claude_marketplace_sources(home)]
+            expected = Path(market or package)
+            if any(path != expected for path in sources):
+                raise SetupError("Claude marketplace source changed; preserving it")
+            enabled = claude_plugin_enabled(home)
+            if enabled is False:
+                return ComponentResult(name, "SKIPPED", "preserved explicitly disabled RCC and its marketplace")
+            if package and enabled is True:
+                if not sources or expected != Path(package):
+                    raise SetupError("Claude RCC source changed; preserving it")
                 run(["claude", "plugin", "uninstall", PLUGIN_ID, "--scope", "user"])
-            if details.get("marketplaceOwned") and current_sources:
-                if len(current_sources) != len(source_entries):
-                    raise SetupError("Claude marketplace source changed; preserving it")
-                settings = load_json(settings_path(home))
-                enabled = settings.get("enabledPlugins", {})
-                dependents = [
-                    plugin_id for plugin_id, value in enabled.items()
-                    if value and plugin_id.endswith(f"@{MARKETPLACE}") and plugin_id != PLUGIN_ID
-                ]
-                if dependents:
-                    raise SetupError("Claude marketplace has other enabled plugins; preserving it")
-                remove_help = run(
-                    ["claude", "plugin", "marketplace", "remove", "--help"],
-                    allow_failure=True,
-                )
-                if remove_help.returncode != 0 or "--scope" not in remove_help.stdout or "user" not in remove_help.stdout.lower():
-                    raise SetupError("Claude CLI does not support user-scope marketplace removal")
-                run(["claude", "plugin", "marketplace", "remove", MARKETPLACE, "--scope", "user"])
-        state["providers"][cli] = {
-            "marketplaceOwned": False,
-            "pluginOwned": False,
-            "marketplaceRoot": None,
-        }
-        save_json(provider_state_path(cache_root), state)
-        return ComponentResult(name, "READY", "removed only state recorded as Work-JATT-owned")
-    except (OSError, SetupError) as exc:
+                if claude_plugin_enabled(home) is True:
+                    raise SetupError("Claude still has RCC enabled after removal")
+            receipt.record("plugin", None)
+            if market:
+                if claude_has_dependents():
+                    raise SetupError("Claude marketplace has other installed plugins; preserving it")
+                remove_claude_marketplace(home, receipt)
+        receipt.record("marketplace", None)
+        return ComponentResult(name, "READY", "removed owned entries from this profile")
+    except (OSError, SetupError, ValueError, KeyError, TypeError) as exc:
         return ComponentResult(name, "BLOCKED", str(exc))
 
 
@@ -754,29 +952,29 @@ def main() -> int:
     lock_path = cache_root / "ensure-agent-workflows.lock"
     with lock_path.open("a", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if sys.argv[1:] == ["--rollback"]:
-            state_path = provider_state_path(cache_root)
-            try:
-                state = load_provider_state(state_path)
-            except SetupError as exc:
-                print(f"Provider state: BLOCKED - {exc}")
-                return 0
-            results = [
-                rollback_provider("Codex", state, cache_root),
-                rollback_provider("Claude Code", state, cache_root),
-                rollback_workflows(cache_root),
-            ]
-            save_json(state_path, state)
-            print_results(results)
+        args = sys.argv[1:]
+        binding = len(args) == 2 and args[0] == "--bind-legacy-profile" and args[1] in {"codex", "claude"}
+        if args and args != ["--rollback"] and not binding:
+            print(f"Usage: {Path(sys.argv[0]).name} [--rollback | --bind-legacy-profile codex|claude]")
+            return 2
+        try:
+            legacy = legacy_provider_receipts(cache_root, args[1] if binding else None)
+        except (OSError, SetupError) as exc:
+            legacy = [ComponentResult("Legacy provider receipts", "BLOCKED", str(exc))]
+        if binding:
+            print_results(legacy)
             return 0
-        if sys.argv[1:]:
-            print(f"Usage: {Path(sys.argv[0]).name} [--rollback]")
+        if args == ["--rollback"]:
+            print_results([
+                *legacy,
+                rollback_provider("Codex", cache_root),
+                rollback_provider("Claude Code", cache_root),
+                rollback_workflows(cache_root),
+            ])
             return 0
         try:
             revision = read_revision()
             checkout = ensure_checkout(revision, cache_root / "plugins")
-            state_path = provider_state_path(cache_root)
-            state = load_provider_state(state_path)
         except (OSError, SetupError) as exc:
             detail = str(exc)
             print_results(
@@ -789,16 +987,13 @@ def main() -> int:
             )
             return 0
 
-        providers = state.setdefault("providers", {})
-        codex_state_value = providers.setdefault("codex", {})
-        claude_state_value = providers.setdefault("claude", {})
         results = [
+            *legacy,
             ComponentResult("Pinned source", "READY", f"{revision} at {checkout.path}"),
-            ensure_codex(checkout, codex_state_value),
-            ensure_claude(checkout, claude_state_value),
-            ensure_t3_v2(checkout, cache_root),
+            ensure_codex(checkout, cache_root),
+            ensure_claude(checkout, cache_root),
+            *setup_workflows(checkout, cache_root),
         ]
-        save_json(state_path, state)
         print_results(results)
         return 0
 
