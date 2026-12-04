@@ -146,6 +146,7 @@ class SystemdRuntimeTests(unittest.TestCase):
             ("stage-work-jatt-extension.sh", "work-jatt-extension"),
             ("configure-codex.sh", "configuration"),
             ("install-claude-code.sh", "claude"),
+            ("setup-provider-plugins.sh", "provider-plugins"),
         ):
             (scripts / filename).write_text(
                 f'printf "{label}\\n" >> "$CALL_LOG"\n'
@@ -157,7 +158,7 @@ class SystemdRuntimeTests(unittest.TestCase):
         self.log.unlink()
         result, calls = self.run_script(startup)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, ["manager", "github", "review", "claude", "prepare", "extension",
+        self.assertEqual(calls, ["manager", "github", "review", "claude", "provider-plugins", "prepare", "extension",
                                  "work-jatt-extension", "configuration"])
 
 

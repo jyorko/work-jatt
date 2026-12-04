@@ -9,6 +9,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 if /bin/bash "${SCRIPT_DIR}/check-review-runtime.sh"; then
   /bin/bash "${SCRIPT_DIR}/install-claude-code.sh"
+  /bin/bash "${SCRIPT_DIR}/setup-provider-plugins.sh" ||
+    echo 'WARNING: Provider plugin setup failed. Rerun .devcontainer/scripts/setup-provider-plugins.sh to repair.' >&2
   /bin/bash "${SCRIPT_DIR}/prepare-vscode-extensions.sh"
   /bin/bash "${SCRIPT_DIR}/stage-josh-room.sh"
   /bin/bash "${SCRIPT_DIR}/stage-work-jatt-extension.sh"

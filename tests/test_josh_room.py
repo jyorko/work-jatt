@@ -139,6 +139,8 @@ exit 22
         stable.unlink()
         check = self.root / ".devcontainer/scripts/check-review-runtime.sh"
         check.write_text("#!/usr/bin/env bash\nexit 0\n")
+        setup = self.root / ".devcontainer/scripts/setup-provider-plugins.sh"
+        setup.write_text("#!/usr/bin/env bash\nexit 0\n")
         launcher = self.home / ".local/bin/claude"
         launcher.parent.mkdir(parents=True, exist_ok=True)
         launcher.write_text("#!/bin/bash\ntest \"$1\" = --version\n")

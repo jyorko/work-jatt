@@ -113,6 +113,18 @@ Repair the runtime manually inside the attached container with:
 bash .devcontainer/scripts/ensure-systemd-user-manager.sh
 ```
 
+## RCC Automation and Luna Factory V2
+
+Container setup runs `.devcontainer/scripts/setup-provider-plugins.sh` after
+the provider CLIs are available. It reports the status of Codex RCC, Claude
+Code RCC, and Luna Factory V2. Run the same command inside the container to
+retry or repair setup.
+
+The upstream revision is recorded in `.devcontainer/provider-plugins.pin`.
+To update or restore the pin, change it to a reviewed full commit SHA from
+`joshyorko/plugins` that contains both RCC catalogs and the V2 installer.
+Run the setup script again and check its component statuses.
+
 ## Josh Room extension
 
 This repository runs in a dev container. The lifecycle hooks in
