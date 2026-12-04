@@ -120,10 +120,20 @@ the provider CLIs are available. It reports the status of Codex RCC, Claude
 Code RCC, and Luna Factory V2. Run the same command inside the container to
 retry or repair setup.
 
-The upstream revision is recorded in `.devcontainer/provider-plugins.pin`.
+The upstream revision is recorded in `.devcontainer/plugins.lock`.
 To update or restore the pin, change it to a reviewed full commit SHA from
 `joshyorko/plugins` that contains both RCC catalogs and the V2 installer.
 Run the setup script again and check its component statuses.
+
+If Luna Factory V2 is absent from T3, check **Settings → Labs → Workflows**
+and look for `luna-factory-v2` in the running service's `Workflows registered`
+log entry. `t3 service status` shows the log path. Setup preserves the
+Workflows setting and leaves the service running as it found it.
+
+Run `.devcontainer/scripts/setup-provider-plugins.sh --rollback` to remove
+only the provider entries and unchanged V2 files recorded as created by
+Work JATT. If a provider or file has changed since setup, check the reported
+status before attempting manual removal.
 
 ## Josh Room extension
 
