@@ -391,6 +391,16 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
         enabled = claude_plugin_enabled(home)
         if enabled is False:
             return ComponentResult("Claude Code", "SKIPPED", f"{version}; rcc@plugins is explicitly disabled")
+        settings = load_json(settings_path(home))
+        enabled_plugins = settings.get("enabledPlugins", {})
+        if not isinstance(enabled_plugins, dict):
+            raise SetupError("Claude enabledPlugins has an unexpected shape")
+        other_rcc = [
+            plugin_id for plugin_id, value in enabled_plugins.items()
+            if value and plugin_id.startswith("rcc@") and plugin_id != PLUGIN_ID
+        ]
+        if other_rcc:
+            raise SetupError("Claude already has RCC enabled from another marketplace")
         current_sources = claude_marketplace_sources(home)
         source_paths = [claude_source_path(item) for item in current_sources]
         if any(path is None for path in source_paths):
@@ -418,14 +428,6 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
             source_paths = [claude_source_path(item) for item in current_sources]
             if not source_paths or any(path != checkout.path for path in source_paths):
                 raise SetupError("Claude did not register the pinned plugins marketplace")
-        settings = load_json(settings_path(home))
-        enabled_plugins = settings.get("enabledPlugins", {})
-        other_rcc = [
-            plugin_id for plugin_id, value in enabled_plugins.items()
-            if value and plugin_id.startswith("rcc@") and plugin_id != PLUGIN_ID
-        ]
-        if other_rcc:
-            raise SetupError("Claude already has RCC enabled from another marketplace")
         manifest = load_json(checkout.path / PLUGIN_RELATIVE_PATH / "plugin.json")
         plugin_version = str(manifest.get("version", ""))
         skills_present = claude_skills_present(home, plugin_version)
@@ -690,13 +692,27 @@ def rollback_provider(name: str, state: dict[str, Any], cache_root: Path) -> Com
                 run(["codex", "plugin", "marketplace", "remove", MARKETPLACE])
         else:
             home = home_path()
-            current_sources = [
-                source for source in claude_marketplace_sources(home)
-                if claude_source_path(source) == canonical_path(root or "")
-            ]
+            source_entries = claude_marketplace_sources(home)
+            source_paths = [claude_source_path(source) for source in source_entries]
+            if any(path is None for path in source_paths):
+                raise SetupError("Claude marketplace source is unknown; preserving it")
+            expected_root = canonical_path(root) if root else None
+            current_sources = [path for path in source_paths if path == expected_root]
             if details.get("pluginOwned") and claude_plugin_enabled(home) is not None:
+                if not current_sources:
+                    raise SetupError("Claude RCC marketplace source changed; preserving it")
+                if not claude_help_supports_user_scope():
+                    raise SetupError("Claude CLI no longer documents user-scope plugin commands")
+                uninstall_help = run(
+                    ["claude", "plugin", "uninstall", "--help"],
+                    allow_failure=True,
+                )
+                if uninstall_help.returncode != 0 or "--scope" not in uninstall_help.stdout or "user" not in uninstall_help.stdout.lower():
+                    raise SetupError("Claude CLI does not support user-scope plugin removal")
                 run(["claude", "plugin", "uninstall", PLUGIN_ID, "--scope", "user"])
             if details.get("marketplaceOwned") and current_sources:
+                if len(current_sources) != len(source_entries):
+                    raise SetupError("Claude marketplace source changed; preserving it")
                 settings = load_json(settings_path(home))
                 enabled = settings.get("enabledPlugins", {})
                 dependents = [
@@ -705,6 +721,12 @@ def rollback_provider(name: str, state: dict[str, Any], cache_root: Path) -> Com
                 ]
                 if dependents:
                     raise SetupError("Claude marketplace has other enabled plugins; preserving it")
+                remove_help = run(
+                    ["claude", "plugin", "marketplace", "remove", "--help"],
+                    allow_failure=True,
+                )
+                if remove_help.returncode != 0 or "--scope" not in remove_help.stdout or "user" not in remove_help.stdout.lower():
+                    raise SetupError("Claude CLI does not support user-scope marketplace removal")
                 run(["claude", "plugin", "marketplace", "remove", MARKETPLACE, "--scope", "user"])
         state["providers"][cli] = {
             "marketplaceOwned": False,

@@ -150,7 +150,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         if args[0] == "claude":
             if args[1:] == ["--version"]:
                 return subprocess.CompletedProcess(args, 0, "2.0.0\n", "")
-            if args[-1:] == ["--help"] and ("marketplace" in args or "install" in args):
+            if args[-1:] == ["--help"] and any(value in args for value in ("marketplace", "install", "uninstall")):
                 return subprocess.CompletedProcess(args, 0, "--scope <user|project|local> user\n", "")
             if args[1:4] == ["plugin", "marketplace", "add"]:
                 source = {"source": "directory", "path": args[4]}
@@ -255,6 +255,20 @@ class AgentWorkflowSetupTests(unittest.TestCase):
             for call in self.calls[before:]
         ))
 
+    def test_claude_rcc_conflict_is_detected_before_marketplace_write(self):
+        checkout = self._setup_checkout()
+        self.claude_settings = {"enabledPlugins": {"rcc@another-marketplace": True}}
+        self._save_claude_files()
+        before = len(self.calls)
+        result = setup.ensure_claude(checkout, {})
+        self.assertEqual(result.state, "BLOCKED")
+        self.assertFalse(any(
+            call[1:4] == ("plugin", "marketplace", "add")
+            and len(call) > 4
+            and call[4] != "--help"
+            for call in self.calls[before:]
+        ))
+
     def test_unowned_workflow_collision_is_not_overwritten(self):
         self.workflow_root.mkdir(parents=True)
         target = self.workflow_root / "luna-factory-v2.ts"
@@ -278,6 +292,34 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.assertTrue(adopted.is_file())
         self.assertFalse((self.workflow_root / "v2/convergence.ts").exists())
         self.assertFalse((self.workflow_root / "v2/proof.ts").exists())
+
+    def test_claude_rollback_preserves_a_changed_marketplace_source(self):
+        checkout = self._setup_checkout()
+        changed_source = str(self.root / "user-plugins")
+        self.claude_settings = {
+            "extraKnownMarketplaces": {
+                "plugins": {"source": {"source": "directory", "path": changed_source}}
+            },
+            "enabledPlugins": {"rcc@plugins": True},
+        }
+        self.claude_known = {
+            "plugins": {"source": {"source": "directory", "path": changed_source}}
+        }
+        self._save_claude_files()
+        state = {
+            "schemaVersion": 1,
+            "providers": {
+                "claude": {
+                    "marketplaceOwned": True,
+                    "pluginOwned": True,
+                    "marketplaceRoot": str(checkout.path),
+                }
+            },
+        }
+        result = setup.rollback_provider("Claude Code", state, self.home / ".cache/work-jatt")
+        self.assertEqual(result.state, "BLOCKED")
+        self.assertTrue(self.claude_settings["enabledPlugins"]["rcc@plugins"])
+        self.assertFalse(any(call[:3] == ("claude", "plugin", "uninstall") for call in self.calls))
 
     def test_failed_pinned_fetch_reports_without_failing_container_entry(self):
         (self.home / ".cache/work-jatt").mkdir(parents=True)
