@@ -31,7 +31,7 @@ SKILL_FILES = (
     Path("rcc-core/SKILL.md"),
     Path("action-server/SKILL.md"),
 )
-REPAIR = "python3 .devcontainer/scripts/ensure-agent-workflows.py"
+REPAIR = "bash .devcontainer/scripts/setup-provider-plugins.sh"
 
 
 class SetupError(RuntimeError):
@@ -388,6 +388,9 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
         if not claude_help_supports_user_scope():
             raise SetupError("installed Claude CLI does not document unattended user-scope plugin commands")
         home = home_path()
+        enabled = claude_plugin_enabled(home)
+        if enabled is False:
+            return ComponentResult("Claude Code", "SKIPPED", f"{version}; rcc@plugins is explicitly disabled")
         current_sources = claude_marketplace_sources(home)
         source_paths = [claude_source_path(item) for item in current_sources]
         if any(path is None for path in source_paths):
@@ -415,9 +418,6 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
             source_paths = [claude_source_path(item) for item in current_sources]
             if not source_paths or any(path != checkout.path for path in source_paths):
                 raise SetupError("Claude did not register the pinned plugins marketplace")
-        enabled = claude_plugin_enabled(home)
-        if enabled is False:
-            return ComponentResult("Claude Code", "SKIPPED", f"{version}; rcc@plugins is explicitly disabled")
         settings = load_json(settings_path(home))
         enabled_plugins = settings.get("enabledPlugins", {})
         other_rcc = [
@@ -447,10 +447,31 @@ def ensure_claude(checkout: PinnedCheckout, state: dict[str, Any]) -> ComponentR
 
 
 def workflows_dir() -> Path:
-    configured = os.environ.get("T3CODE_WORKFLOWS")
+    settings = os.environ
+    try:
+        result = run(
+            ["systemctl", "--user", "show", "t3code.service", "--property=MainPID", "--value"],
+            timeout=5,
+            allow_failure=True,
+        )
+        pid = result.stdout.strip()
+        if result.returncode == 0 and re.fullmatch(r"[1-9][0-9]*", pid):
+            names = {b"T3CODE_WORKFLOWS", b"T3CODE_HOME", b"HOME"}
+            entries = (Path("/proc") / pid / "environ").read_bytes().split(b"\0")
+            settings = {
+                os.fsdecode(name): os.fsdecode(value)
+                for entry in entries
+                for name, _, value in [entry.partition(b"=")]
+                if name in names
+            }
+    except (OSError, SetupError):
+        pass
+
+    configured = settings.get("T3CODE_WORKFLOWS")
     if configured:
         return canonical_path(configured)
-    t3_home = Path(os.environ.get("T3CODE_HOME", str(home_path() / ".t3"))).expanduser()
+    service_home = Path(settings.get("HOME") or home_path())
+    t3_home = Path(settings.get("T3CODE_HOME") or service_home / ".t3").expanduser()
     return (t3_home / "workflows").resolve()
 
 
