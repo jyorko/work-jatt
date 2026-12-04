@@ -113,6 +113,36 @@ Repair the runtime manually inside the attached container with:
 bash .devcontainer/scripts/ensure-systemd-user-manager.sh
 ```
 
+## RCC Automation and Luna Factory V2
+
+Container setup runs `bash .devcontainer/scripts/setup-provider-plugins.sh` after
+the provider CLIs are available. It reports the status of Codex RCC, Claude
+Code RCC, and Luna Factory V2. Run the same command inside the container to
+retry or repair setup.
+
+The upstream revision is recorded in `.devcontainer/plugins.lock`.
+To update or restore the pin, change it to a reviewed full commit SHA from
+`joshyorko/plugins` that contains both RCC catalogs and the V2 installer.
+Run the setup script again and check its component statuses.
+
+Setup reports file staging and live T3 registration separately. `REGISTERED`
+means the running service reported `luna-factory-v2` in its workflow directory.
+For `OFF` or `CONFIGURED_OFF`, check **Settings → Labs → Workflows**. For
+`UNVERIFIED`, check the service log shown by `t3 service status`. Setup leaves
+the service running as it found it.
+
+Run `bash .devcontainer/scripts/setup-provider-plugins.sh --rollback` to remove
+only the provider entries and unchanged V2 files recorded as created by
+Work JATT. If a provider or file has changed since setup, check the reported
+status before attempting manual removal.
+
+Provider receipts are scoped to the active `CODEX_HOME` and `CLAUDE_CONFIG_DIR`.
+Rollback preserves disabled plugins. If Claude retains a marketplace after
+user-scope removal, setup reports `BLOCKED` and keeps its receipt. Older
+receipts omitted the profile path. From the original profile, run
+`bash .devcontainer/scripts/setup-provider-plugins.sh --bind-legacy-profile codex`
+or substitute `claude`, then retry setup or rollback.
+
 ## Josh Room extension
 
 This repository runs in a dev container. The lifecycle hooks in

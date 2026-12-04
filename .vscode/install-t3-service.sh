@@ -103,6 +103,8 @@ fi
 [[ -x "${cli}" ]] || fail 'The official installer did not provide ~/.local/bin/t3.'
 
 PATH="${service_path}" /bin/bash "${script_dir}/../.devcontainer/scripts/install-claude-code.sh"
+/bin/bash "${script_dir}/../.devcontainer/scripts/setup-provider-plugins.sh" || \
+    echo 'WARNING: Provider plugin setup failed. T3 service setup will continue; rerun .devcontainer/scripts/setup-provider-plugins.sh to repair.' >&2
 
 # The native service reads this persistent file rather than the IDE task environment.
 "${python}" - <<'PYENV'

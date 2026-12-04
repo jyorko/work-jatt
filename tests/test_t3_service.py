@@ -47,7 +47,14 @@ curl() {
     done
     return 1
 }
-python3.13() { /usr/bin/env python3 "$@"; }
+python3() {
+    if [[ "${1:-}" == */ensure-agent-workflows.py ]]; then
+        printf 'provider plugins setup\n' >> "$CALL_LOG"
+    else
+        /usr/bin/env python3 "$@"
+    fi
+}
+python3.13() { python3 "$@"; }
 sleep() { SECONDS=$((SECONDS + 1)); }
 gh() {
     printf 'gh %s\n' "$*" >> "$CALL_LOG"
