@@ -22,9 +22,21 @@ command() {
         builtin command "$@"
     fi
 }
-id() { case "$1" in -un) echo "${TEST_USER:-vscode}";; -u) echo 1000;; esac; }
+id() { case "$1" in -un) echo "${TEST_USER:-vscode}";; -u) echo "${TEST_UID:-1000}";; esac; }
+systemd-detect-virt() {
+    if [[ "${TEST_CONTAINER:-docker}" == none ]]; then echo none; return 1; fi
+    echo "${TEST_CONTAINER:-docker}"
+}
 cat() { if [[ "$1" == /proc/1/comm ]]; then echo "${TEST_INIT:-systemd}"; else command cat "$@"; fi; }
-loginctl() { echo yes; }
+loginctl() {
+    printf 'loginctl %s\n' "$*" >> "$CALL_LOG"
+    if [[ -f "$TMPDIR/linger-enabled" ]]; then echo yes; else echo "${TEST_LINGER:-yes}"; fi
+}
+sudo() {
+    printf 'sudo %s\n' "$*" >> "$CALL_LOG"
+    [[ "${TEST_SUDO:-healthy}" == healthy ]] || return 1
+    touch "$TMPDIR/linger-enabled"
+}
 busctl() { [[ "${TEST_BUS:-healthy}" == healthy ]]; }
 systemctl() {
     printf 'systemctl %s\n' "$*" >> "$CALL_LOG"
@@ -108,8 +120,9 @@ class TaskTests(unittest.TestCase):
         self.claude_installer = self.directory / "claude-installer"
         self.claude_installer.write_text(CLAUDE_INSTALLER)
         self.log = self.directory / "calls"
+        self.linger_marker = self.directory / "config/t3code/host-lingering-enabled"
 
-    def run_task(self, **overrides):
+    def run_task(self, args=(), **overrides):
         environment = dict(os.environ, HOME=str(self.home), XDG_RUNTIME_DIR=str(self.directory),
                            T3CODE_HOME=str(self.home / ".t3"), T3CODE_CHANNEL="nightly",
                            BASH_ENV=str(self.guard), CALL_LOG=str(self.log),
@@ -123,7 +136,7 @@ class TaskTests(unittest.TestCase):
         for name in ("AWS_BEARER_TOKEN_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION", "GH_TOKEN", "GITHUB_TOKEN"):
             environment.pop(name, None)
         environment.update(overrides)
-        result = subprocess.run(["/bin/bash", str(ROOT / ".vscode/install-t3-service.sh")],
+        result = subprocess.run(["/bin/bash", str(ROOT / ".vscode/install-t3-service.sh"), *args],
                                 env=environment, text=True, capture_output=True, timeout=5)
         calls = self.log.read_text().splitlines() if self.log.exists() else []
         return result, calls
@@ -138,6 +151,23 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(task["runOptions"].get("instanceLimit"), 1)
         self.assertNotIn("runOn", task["runOptions"])
         self.assertFalse(task.get("isBackground", False))
+
+    def test_uninstall_task_is_a_manual_process(self):
+        config = json.loads((ROOT / ".vscode/tasks.json").read_text())
+        task = next(task for task in config["tasks"] if task["label"] == "T3: Stop and uninstall service")
+        self.assertEqual(task["type"], "process")
+        self.assertEqual(task["command"], "/bin/bash")
+        self.assertEqual(task["args"], ["${workspaceFolder}/.vscode/uninstall-t3-service.sh",
+                                        "${input:t3UninstallData}", "${input:t3UninstallConfirm}"])
+        self.assertEqual(task["problemMatcher"], [])
+        self.assertNotIn("runOn", task["runOptions"])
+        self.assertFalse(task.get("isBackground", False))
+        inputs = {item["id"]: item for item in config["inputs"]}
+        self.assertEqual({item["value"] for item in inputs["t3UninstallData"]["options"]},
+                         {"--keep-data", "--delete-data"})
+        self.assertEqual(inputs["t3UninstallConfirm"]["default"], "--cancel")
+        self.assertEqual({item["value"] for item in inputs["t3UninstallConfirm"]["options"]},
+                         {"--cancel", "--confirm"})
 
     def test_fresh_official_install_starts_native_service_and_persists_telemetry(self):
         result, calls = self.run_task()
@@ -154,6 +184,41 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
         self.assertIn("PASS:", result.stdout)
         self.assertFalse(list(self.directory.glob("work-jatt-t3-install.*")))
+
+    def test_host_installs_only_t3_for_current_user(self):
+        result, calls = self.run_task(TEST_CONTAINER="none", TEST_USER="localuser", GH_TOKEN="fixture")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("loginctl show-user localuser --property=Linger --value", calls)
+        self.assertIn("t3 service install", calls)
+        self.assertIn("active as localuser", result.stdout)
+        self.assertFalse(any("claude" in call or "git config" in call for call in calls))
+        self.assertFalse(self.environment_file.exists())
+        self.assertFalse(self.drop_in.exists())
+
+    def test_host_enables_lingering_before_installation(self):
+        result, calls = self.run_task(TEST_CONTAINER="none", TEST_USER="localuser", TEST_LINGER="no")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(calls.index("sudo -A loginctl enable-linger localuser"),
+                        calls.index("t3 service install"))
+        self.assertTrue(self.linger_marker.is_file())
+
+    def test_host_does_not_claim_preexisting_lingering(self):
+        result, _ = self.run_task(TEST_CONTAINER="none", TEST_USER="localuser", TEST_LINGER="yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.linger_marker.exists())
+
+    def test_host_rejects_root_and_failed_linger_before_installation(self):
+        for overrides, message in [
+            ({"TEST_USER": "root", "TEST_UID": "0"}, "without sudo"),
+            ({"TEST_USER": "localuser", "TEST_LINGER": "no", "TEST_SUDO": "broken"},
+             "Could not enable lingering"),
+        ]:
+            with self.subTest(overrides=overrides):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_task(TEST_CONTAINER="none", **overrides)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(any(call.startswith(("curl ", "t3 ", "installer ")) for call in calls))
 
     def test_existing_install_and_settings_are_retained_across_runs(self):
         result, _ = self.run_task()
@@ -211,7 +276,7 @@ class TaskTests(unittest.TestCase):
             ({"TEST_INIT": "tini"}, "issues/5"),
             ({"TEST_BUS": "broken"}, "user bus"),
             ({"TEST_MANAGER": "broken"}, "user manager"),
-            ({"TEST_USER": "root"}, "non-root vscode"),
+            ({"TEST_USER": "root"}, "Dev Container as the vscode user"),
             ({"TEST_LEGACY": "yes"}, "retired Homebrew"),
         ]:
             with self.subTest(overrides=overrides):
@@ -404,6 +469,142 @@ class TaskTests(unittest.TestCase):
                 self.assertNotIn("bad value", result.stderr)
                 self.assertFalse(self.environment_file.exists())
                 self.assertNotIn("t3 service install", calls)
+
+
+UNINSTALL_GUARD = r'''
+id() { case "$1" in -u) echo 1000;; -un) echo "${TEST_USER:-localuser}";; esac; }
+systemd-detect-virt() {
+    if [[ "${TEST_CONTAINER:-none}" == none ]]; then echo none; return 1; fi
+    echo "${TEST_CONTAINER}"
+}
+systemctl() {
+    printf 'systemctl %s\n' "$*" >> "$CALL_LOG"
+    case "$*" in
+        *--property=Environment*) echo "T3CODE_HOME=${SERVICE_HOME:-$HOME/.t3}";;
+        *--property=ActiveState*)
+            if [[ -f "$TEST_DIR/uninstalled" ]]; then echo inactive; else echo active; fi;;
+        *--property=LoadState*) echo loaded;;
+    esac
+}
+sudo() {
+    printf 'sudo %s\n' "$*" >> "$CALL_LOG"
+    [[ "${TEST_SUDO:-healthy}" == healthy ]]
+}
+'''
+
+
+class HostUninstallTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.home = self.directory / "home"
+        self.home.mkdir()
+        self.data = self.home / ".t3"
+        self.data.mkdir()
+        (self.data / "worktrees").mkdir()
+        (self.data / "worktrees" / "data").write_text("fixture")
+        (self.data / "runtime").mkdir()
+        (self.data / "runtime" / "t3").write_text("fixture")
+        self.cli = self.home / ".local/bin/t3"
+        self.cli.parent.mkdir(parents=True)
+        self.cli.write_text(
+            '#!/bin/bash\nprintf "t3 %s\\n" "$*" >> "$CALL_LOG"\n'
+            '[[ "${TEST_UNINSTALL:-healthy}" == healthy ]] || exit 1\n'
+            'touch "$TEST_DIR/uninstalled"\n'
+        )
+        self.cli.chmod(0o755)
+        self.config = self.home / ".config"
+        self.credentials = self.config / "t3code/service.env"
+        self.credentials.parent.mkdir(parents=True)
+        self.credentials.write_text("fixture")
+        self.drop_in = self.config / "systemd/user/t3code.service.d/service-env.conf"
+        self.drop_in.parent.mkdir(parents=True)
+        self.drop_in.write_text("fixture")
+        self.linger_marker = self.config / "t3code/host-lingering-enabled"
+        self.unrelated = self.home / "keep"
+        self.unrelated.write_text("fixture")
+        self.guard = self.directory / "guard"
+        self.guard.write_text(UNINSTALL_GUARD)
+        self.log = self.directory / "calls"
+
+    def run_uninstall(self, args=("--delete-data", "--confirm"), **overrides):
+        environment = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.config),
+                           XDG_RUNTIME_DIR=str(self.directory), T3CODE_HOME=str(self.data),
+                           BASH_ENV=str(self.guard), CALL_LOG=str(self.log), TEST_DIR=str(self.directory))
+        environment.update(overrides)
+        result = subprocess.run(
+            ["/bin/bash", str(ROOT / ".vscode/uninstall-t3-service.sh"), *args],
+            env=environment, text=True, capture_output=True, timeout=5,
+        )
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return result, calls
+
+    def test_uninstall_removes_t3_and_disables_lingering(self):
+        self.linger_marker.write_text("enabled by Work-JATT T3 setup\n")
+        result, calls = self.run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.data.exists())
+        self.assertFalse(self.cli.exists())
+        self.assertFalse(self.credentials.exists())
+        self.assertFalse(self.drop_in.exists())
+        self.assertFalse(self.linger_marker.exists())
+        self.assertTrue(self.unrelated.exists())
+        self.assertLess(calls.index("t3 service uninstall"), calls.index("sudo -A loginctl disable-linger localuser"))
+
+    def test_uninstall_cancels_without_explicit_confirmation(self):
+        for args in ((), ("--delete-data",), ("--delete-data", "--cancel"), ("--delete-data", "yes")):
+            with self.subTest(args=args):
+                result, calls = self.run_uninstall(args=args)
+                self.assertTrue(result.returncode != 0 or "--cancel" in args)
+                self.assertIn("no data was removed", (result.stdout + result.stderr).lower())
+                self.assertTrue(self.data.exists())
+                self.assertTrue(self.cli.exists())
+                self.assertTrue(self.credentials.exists())
+                self.assertFalse(any(call.startswith(("sudo ", "t3 ")) for call in calls))
+
+    def test_uninstall_can_keep_data_and_credentials(self):
+        self.linger_marker.write_text("enabled by Work-JATT T3 setup\n")
+        result, calls = self.run_uninstall(args=("--keep-data", "--confirm"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.data / "worktrees" / "data").exists())
+        self.assertFalse((self.data / "runtime").exists())
+        self.assertTrue(self.credentials.exists())
+        self.assertFalse(self.cli.exists())
+        self.assertFalse(self.drop_in.exists())
+        self.assertFalse(self.linger_marker.exists())
+        self.assertIn("t3 service uninstall", calls)
+        self.assertIn("sudo -A loginctl disable-linger localuser", calls)
+        self.assertIn("were retained", result.stdout)
+
+    def test_failed_uninstall_preserves_data(self):
+        result, calls = self.run_uninstall(TEST_UNINSTALL="broken")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.data.exists())
+        self.assertTrue(self.cli.exists())
+        self.assertNotIn("sudo -A loginctl disable-linger localuser", calls)
+
+    def test_container_uninstall_preserves_lingering(self):
+        result, calls = self.run_uninstall(TEST_CONTAINER="docker", TEST_USER="vscode")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.data.exists())
+        self.assertFalse(any(call.startswith("sudo ") for call in calls))
+        self.assertIn("lingering remains enabled", result.stdout)
+
+    def test_host_uninstall_preserves_preexisting_lingering(self):
+        result, calls = self.run_uninstall()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any("disable-linger" in call for call in calls))
+        self.assertIn("Host lingering was not enabled by this setup and will be preserved.", result.stdout)
+        self.assertFalse(self.linger_marker.exists())
+        self.assertTrue(self.unrelated.exists())
+
+    def test_custom_service_data_is_not_removed(self):
+        result, calls = self.run_uninstall(SERVICE_HOME=str(self.home))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("custom T3CODE_HOME", result.stderr)
+        self.assertTrue(self.data.exists())
+        self.assertFalse(any(call.startswith("sudo ") for call in calls))
 
 
 if __name__ == "__main__":

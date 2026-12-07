@@ -5,15 +5,31 @@
 The devcontainer uses the tested `wolfi-systemd` image. T3 starts only through
 the manual VS Code task, not during container bootstrap.
 
-Inside the attached container, choose **Tasks: Run Task → T3: Install and start
-service**. The task installs the official T3 CLI from `https://t3.codes/install.sh`
-when `~/.local/bin/t3` is missing, then runs `t3 service install` and
-`t3 service status` as `vscode`. Upstream manages runtime installation, service
-repair, and readiness checks. Repeated runs retain the installed CLI version.
-Fresh installs default to the nightly channel, matching the reference repo.
-For a new stable installation, run
-`T3CODE_CHANNEL=stable bash .vscode/install-t3-service.sh`.
-The task uses `python3`, or the image's `python3.13` when needed.
+On a Linux host or inside the attached container, choose **Tasks: Run Task →
+T3: Install and start service**. The task detects its environment and installs
+the official T3 CLI from `https://t3.codes/install.sh` when `~/.local/bin/t3`
+is missing, then runs `t3 service install` and `t3 service status` as the
+current user. Upstream manages runtime installation, service repair, and
+readiness checks. Repeated runs retain the installed CLI version.
+Fresh installs default to the official nightly channel. For a new stable
+installation, run `T3CODE_CHANNEL=stable bash .vscode/install-t3-service.sh`.
+
+Alternatively, run `bash .vscode/install-t3-service.sh` as your normal user,
+without `sudo`. Host setup requires systemd and an active user manager. When
+host lingering is disabled, setup enables it through `SUDO_ASKPASS` and records
+that change so uninstall can reverse only the change it made. Host mode does not
+install Claude Code, configure provider plugins, copy Devsy credentials, or
+modify Git configuration.
+
+To uninstall, choose **Tasks: Run Task → T3: Stop and uninstall service**, then
+select whether to keep or delete T3 data and confirm. Alternatively, run
+`bash .vscode/uninstall-t3-service.sh --keep-data --confirm` or
+`bash .vscode/uninstall-t3-service.sh --delete-data --confirm`.
+Deletion removes the default `~/.t3` data, including worktrees and settings, and
+service credentials. Keeping data retains settings and credentials while removing
+the service runtime. Host uninstall disables lingering only when this setup
+enabled it; pre-existing lingering is preserved. Container lingering remains
+enabled for the Dev Container runtime. Uninstall refuses custom T3 data paths.
 
 Dev Container setup installs native Claude Code alongside Codex. It installs
 the latest Claude Code into `~/.local/bin/claude` if needed and keeps an
@@ -76,7 +92,7 @@ nothing. Without authentication the script prints `gh auth login` as the next
 step and leaves git alone. The helper applies to new git processes, so the T3
 service does not need a restart.
 
-Check or manage the service inside the container as `vscode`:
+Check or manage the service inside the container as `vscode`, or on the host as your normal user:
 
 ```sh
 ~/.local/bin/t3 service status
