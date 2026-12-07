@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the pinned RCC plugin and Luna Factory V2 files for this user."""
+"""Install the pinned RCC plugin and Luna Factory V1 files for this user."""
 
 from __future__ import annotations
 
@@ -25,11 +25,12 @@ UPSTREAM = "https://github.com/joshyorko/plugins.git"
 MARKETPLACE = "plugins"
 PLUGIN_ID = "rcc@plugins"
 PLUGIN_RELATIVE_PATH = Path("plugins/rcc")
-V2_INSTALLER = Path("plugins/luna-factory-t3/install.sh")
-V2_FILES = (
-    Path("luna-factory-v2.ts"),
-    Path("v2/convergence.ts"),
-    Path("v2/proof.ts"),
+LUNA_INSTALLER = Path("plugins/luna-factory-t3/install.sh")
+LUNA_FILES = (
+    Path("luna-factory.ts"),
+    Path("luna-factory-policy/SKILL.md"),
+    Path("luna-factory-policy/references/routing-and-evidence.md"),
+    Path("user-skills/luna-factory-t3/SKILL.md"),
 )
 SKILL_FILES = (
     Path("rcc-core/SKILL.md"),
@@ -146,10 +147,14 @@ def validate_checkout(path: Path, revision: str) -> None:
         raise SetupError("pinned RCC package metadata is missing")
     if any(not (path / PLUGIN_RELATIVE_PATH / "skills" / skill).is_file() for skill in SKILL_FILES):
         raise SetupError("pinned RCC package is missing a required skill")
-    if not (path / V2_INSTALLER).is_file():
-        raise SetupError("pinned Luna Factory installer is missing")
-    if any(not (path / "plugins/luna-factory-t3/workflows" / workflow).is_file() for workflow in V2_FILES):
-        raise SetupError("pinned Luna Factory V2 workflow files are incomplete")
+    required = (
+        path / "plugins/luna-factory-t3/workflows/luna-factory.ts",
+        path / "plugins/luna-factory-t3/skills/luna-factory-t3/SKILL.md",
+        path / "plugins/luna-factory/skills/luna-factory/SKILL.md",
+        path / "plugins/luna-factory/skills/luna-factory/references/routing-and-evidence.md",
+    )
+    if not (path / LUNA_INSTALLER).is_file() or any(not item.is_file() for item in required):
+        raise SetupError("pinned Luna Factory V1 workflow and skill files are incomplete")
 
 
 def ensure_checkout(revision: str, cache_root: Path) -> PinnedCheckout:
@@ -520,7 +525,7 @@ def service_pid() -> int | None:
     return int(pid) if result.returncode == 0 and pid.isdecimal() else None
 
 
-def workflow_paths(pid: int | None = None) -> tuple[Path, Path]:
+def workflow_paths(pid: int | None = None) -> tuple[Path, Path, Path]:
     settings = os.environ
     if pid:
         names = {b"T3CODE_WORKFLOWS", b"T3CODE_HOME", b"HOME"}
@@ -535,7 +540,7 @@ def workflow_paths(pid: int | None = None) -> tuple[Path, Path]:
     service_home = Path(settings.get("HOME") or home_path())
     t3_home = canonical_path(settings.get("T3CODE_HOME") or service_home / ".t3")
     root = canonical_path(settings.get("T3CODE_WORKFLOWS") or t3_home / "workflows")
-    return root, t3_home / "userdata/settings.json"
+    return root, t3_home / "userdata/settings.json", service_home
 
 
 _T3_EVENT = re.compile(r"^\[(\d\d:\d\d:\d\d\.\d{3})\] \w+ \(#\d+\): ([^\r\n]+)", re.M)
@@ -571,7 +576,7 @@ def registration_from_log(text: str, root: Path, started: float, modified: float
             directory = re.search(r"""directory:\s*(['"])(.*?)\1""", body)
             tags = re.search(r"workflows:\s*\[([^]]*)\]", body, re.S)
             if directory and directory[2] == str(root) and tags:
-                status = "REGISTERED" if re.search(r"""['"]luna-factory-v2@\d+['"]""", tags[1]) else "ABSENT"
+                status = "REGISTERED" if re.search(r"""['"]luna-factory@1['"]""", tags[1]) else "ABSENT"
         elif message in {"Workflow definitions have problems", "Some workflow definition changes were not taken"}:
             status = None
     return status
@@ -605,7 +610,7 @@ def workflow_registration(pid: int | None, root: Path, before: os.stat_result | 
         if service_pid() == pid:
             if status:
                 return ComponentResult(name, status, f"latest workflow report from t3code.service PID {pid}")
-            _, config = workflow_paths(pid)
+            _, config, _ = workflow_paths(pid)
             settings = load_json(config)
             if isinstance(settings, dict) and settings.get("workflowsEnabled") is False:
                 return ComponentResult(name, "CONFIGURED_OFF", "Workflows is disabled in the service's settings")
@@ -617,7 +622,7 @@ def workflow_registration(pid: int | None, root: Path, before: os.stat_result | 
 def setup_workflows(checkout: PinnedCheckout, cache_root: Path) -> list[ComponentResult]:
     pid = service_pid()
     try:
-        root, _ = workflow_paths(pid)
+        root, _, service_home = workflow_paths(pid)
     except OSError:
         return [ComponentResult("T3 Workflows", "BLOCKED", "could not read the running service's workflow location"),
                 ComponentResult("T3 registration", "UNVERIFIED", "service environment unavailable")]
@@ -625,7 +630,7 @@ def setup_workflows(checkout: PinnedCheckout, cache_root: Path) -> list[Componen
         before = (Path("/proc") / str(pid) / "fd/1").stat() if pid else None
     except OSError:
         before = None
-    staged = ensure_t3_v2(checkout, cache_root, root)
+    staged = ensure_t3_v1(checkout, cache_root, root, service_home)
     return [staged, workflow_registration(pid, root, before, staged.state == "REPAIRED")]
 
 
@@ -641,65 +646,79 @@ def stream_hash(source) -> str:
     return digest.hexdigest()
 
 
-def workflow_state_path(workflow_root: Path, cache_root: Path) -> Path:
-    key = hashlib.sha256(str(workflow_root).encode("utf-8")).hexdigest()[:20]
-    return cache_root / "workflow-state" / f"luna-factory-v2-{key}.json"
+def workflow_state_path(workflow_root: Path, user_home: Path, cache_root: Path) -> Path:
+    key = hashlib.sha256(f"{workflow_root}\0{user_home}".encode("utf-8")).hexdigest()[:20]
+    return cache_root / "workflow-state" / f"luna-factory-v1-{key}.json"
 
 
-def staged_v2_files(checkout: PinnedCheckout) -> dict[str, bytes]:
-    with tempfile.TemporaryDirectory(prefix="work-jatt-luna-v2-") as temporary:
-        staged_root = Path(temporary) / "workflows"
+def workflow_destination(workflow_root: Path, user_home: Path, relative: str) -> Path:
+    if relative == "user-skills/luna-factory-t3/SKILL.md":
+        return user_home / ".agents/skills/luna-factory-t3/SKILL.md"
+    return workflow_root / relative
+
+
+def staged_v1_files(checkout: PinnedCheckout) -> dict[str, bytes]:
+    with tempfile.TemporaryDirectory(prefix="work-jatt-luna-v1-") as temporary:
+        temporary_root = Path(temporary)
+        staged_root = temporary_root / "workflows"
+        staged_home = temporary_root / "home"
+        staged_home.mkdir()
         env = dict(os.environ)
+        env["HOME"] = str(staged_home)
         env["T3CODE_WORKFLOWS"] = str(staged_root)
-        result = run(
-            ["bash", str(checkout.path / V2_INSTALLER), "--v2", checkout.revision],
-            env=env,
-        )
+        result = run(["bash", str(checkout.path / LUNA_INSTALLER), checkout.revision], env=env)
         staged: dict[str, bytes] = {}
-        for relative in V2_FILES:
-            path = staged_root / relative
+        for relative in LUNA_FILES:
+            key = str(relative)
+            path = workflow_destination(staged_root, staged_home, key)
             if not path.is_file():
-                raise SetupError("upstream V2 installer did not stage all three workflow files")
-            staged[str(relative)] = path.read_bytes()
-        if "Installed opt-in Luna Factory V2" not in result.stdout:
-            raise SetupError("upstream V2 installer did not confirm its pinned install")
+                raise SetupError("upstream installer did not stage all four Luna Factory V1 files")
+            staged[key] = path.read_bytes()
+        if "Installed Luna Factory for T3 at" not in result.stdout:
+            raise SetupError("upstream installer did not confirm its pinned V1 install")
         return staged
 
 
-def load_workflow_receipt(path: Path, workflow_root: Path) -> dict[str, Any] | None:
+def load_workflow_receipt(path: Path, workflow_root: Path, user_home: Path) -> dict[str, Any] | None:
     receipt = load_json(path)
     if not receipt:
         return None
     if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1:
-        raise SetupError("Luna Factory V2 ownership receipt is invalid")
-    if receipt.get("workflowRoot") != str(workflow_root):
-        raise SetupError("Luna Factory V2 ownership receipt points to another directory")
+        raise SetupError("Luna Factory V1 ownership receipt is invalid")
+    if receipt.get("workflowRoot") != str(workflow_root) or receipt.get("userHome") != str(user_home):
+        raise SetupError("Luna Factory V1 ownership receipt points to another directory")
     files = receipt.get("files")
-    if not isinstance(files, dict) or set(files) != {str(path) for path in V2_FILES}:
-        raise SetupError("Luna Factory V2 ownership receipt has an unexpected file list")
+    if not isinstance(files, dict) or set(files) != {str(path) for path in LUNA_FILES}:
+        raise SetupError("Luna Factory V1 ownership receipt has an unexpected file list")
     for metadata in files.values():
         if not isinstance(metadata, dict) or any(
             not re.fullmatch(r"[0-9a-f]{64}", str(digest))
             for digest in (metadata.get("sha256"), metadata.get("previousSha256", metadata.get("sha256")))
         ):
-            raise SetupError("Luna Factory V2 ownership receipt has an invalid digest")
+            raise SetupError("Luna Factory V1 ownership receipt has an invalid digest")
         if not isinstance(metadata.get("createdByWorkJatt"), bool):
-            raise SetupError("Luna Factory V2 ownership receipt has invalid ownership state")
+            raise SetupError("Luna Factory V1 ownership receipt has invalid ownership state")
     return receipt
 
 
-def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path, root: Path | None = None) -> ComponentResult:
+def ensure_t3_v1(
+    checkout: PinnedCheckout,
+    cache_root: Path,
+    root: Path | None = None,
+    user_home: Path | None = None,
+) -> ComponentResult:
     try:
         root = root or workflow_paths()[0]
-        receipt_path = workflow_state_path(root, cache_root)
-        staged = staged_v2_files(checkout)
-        receipt = load_workflow_receipt(receipt_path, root)
+        user_home = user_home or home_path()
+        receipt_path = workflow_state_path(root, user_home, cache_root)
+        staged = staged_v1_files(checkout)
+        receipt = load_workflow_receipt(receipt_path, root, user_home)
         previous = receipt["files"] if receipt else {}
         expected_hashes = {
             relative: hashlib.sha256(content).hexdigest()
             for relative, content in staged.items()
         }
-        destinations = {relative: root / relative for relative in staged}
+        destinations = {relative: workflow_destination(root, user_home, relative) for relative in staged}
         files = {}
         missing = set()
         for relative, destination in destinations.items():
@@ -723,14 +742,20 @@ def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path, root: Path | None =
                     raise SetupError(f"{relative} has unowned content; preserving it")
                 files[relative]["previousSha256"] = current_hash
 
-        for relative in V2_FILES:
-            parent = (root / relative).parent
+        for relative in LUNA_FILES:
+            parent = destinations[str(relative)].parent
             if parent != root and parent.is_symlink():
                 raise SetupError(f"{parent.name} is a symlink; preserving it")
             parent.mkdir(parents=True, exist_ok=True)
 
         temporaries: dict[str, Path] = {}
-        intent = {"schemaVersion": 1, "revision": checkout.revision, "workflowRoot": str(root), "files": files}
+        intent = {
+            "schemaVersion": 1,
+            "revision": checkout.revision,
+            "workflowRoot": str(root),
+            "userHome": str(user_home),
+            "files": files,
+        }
         try:
             for relative, destination in destinations.items():
                 if relative not in missing and "previousSha256" not in files[relative]:
@@ -769,7 +794,8 @@ def ensure_t3_v2(checkout: PinnedCheckout, cache_root: Path, root: Path | None =
             files[relative].pop("creatingInode", None)
         if temporaries:
             save_json(receipt_path, intent)
-        return ComponentResult("T3 Workflows", "REPAIRED" if temporaries else "READY", f"three pinned files staged in {root}")
+        detail = f"four pinned V1 files staged in {root} and {user_home}/.agents/skills"
+        return ComponentResult("T3 Workflows", "REPAIRED" if temporaries else "READY", detail)
     except (OSError, SetupError) as exc:
         return ComponentResult("T3 Workflows", "BLOCKED", str(exc))
 
@@ -839,20 +865,27 @@ def open_workflow_parent(parent: Path):
 
 def rollback_workflows(cache_root: Path) -> ComponentResult:
     try:
-        for receipt_path in (cache_root / "workflow-state").glob("luna-factory-v2-*.json"):
+        for receipt_path in (cache_root / "workflow-state").glob("luna-factory-v1-*.json"):
             data = load_json(receipt_path)
-            if not isinstance(data, dict) or not isinstance(data.get("workflowRoot"), str):
+            if not isinstance(data, dict) or not all(
+                isinstance(data.get(key), str) for key in ("workflowRoot", "userHome")
+            ):
                 raise SetupError("invalid workflow receipt")
             root = Path(data["workflowRoot"])
-            if not root.is_absolute() or workflow_state_path(root, cache_root) != receipt_path:
+            user_home = Path(data["userHome"])
+            if (
+                not root.is_absolute()
+                or not user_home.is_absolute()
+                or workflow_state_path(root, user_home, cache_root) != receipt_path
+            ):
                 raise SetupError("workflow receipt does not match its directory")
-            receipt = load_workflow_receipt(receipt_path, root)
+            receipt = load_workflow_receipt(receipt_path, root, user_home)
             with ExitStack() as stack:
                 removals = []
                 for relative, meta in receipt["files"].items():
                     if not meta["createdByWorkJatt"]:
                         continue
-                    target = root / relative
+                    target = workflow_destination(root, user_home, relative)
                     try:
                         parent = stack.enter_context(open_workflow_parent(target.parent))
                         fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -874,7 +907,7 @@ def rollback_workflows(cache_root: Path) -> ComponentResult:
                         raise SetupError(f"{name} changed during rollback; preserving it")
                     os.unlink(name, dir_fd=parent)
             receipt_path.unlink()
-        return ComponentResult("T3 Workflows", "READY", "removed unchanged files created by Work-JATT")
+        return ComponentResult("T3 Workflows", "READY", "removed unchanged V1 files created by Work-JATT")
     except (OSError, SetupError) as exc:
         return ComponentResult("T3 Workflows", "BLOCKED", str(exc))
 
@@ -943,7 +976,7 @@ def print_results(results: list[ComponentResult]) -> None:
         print(f"{result.name}: {result.state} - {result.detail}")
         if result.state in {"BLOCKED", "SKIPPED"}:
             print(f"  Repair: {result.repair}")
-    print("T3 Labs: enable Settings > Labs > Workflows if the T3 UI does not list Luna Factory V2.")
+    print("T3 Labs: enable Settings > Labs > Workflows if the T3 UI does not list Luna Factory.")
 
 
 def main() -> int:

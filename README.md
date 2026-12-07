@@ -129,35 +129,32 @@ Repair the runtime manually inside the attached container with:
 bash .devcontainer/scripts/ensure-systemd-user-manager.sh
 ```
 
-## RCC Automation and Luna Factory V2
+## RCC Automation and Luna Factory V1
 
-Container setup runs `bash .devcontainer/scripts/setup-provider-plugins.sh` after
-the provider CLIs are available. It reports the status of Codex RCC, Claude
-Code RCC, and Luna Factory V2. Run the same command inside the container to
-retry or repair setup.
+After Codex and Claude Code are available, the container bootstrap and runtime
+repair hooks register the pinned `joshyorko/plugins` marketplace and enable
+RCC Automation for both providers. They also install the native Luna Factory
+V1 workflow and skill. The setup reads `.devcontainer/plugins.lock`; its
+current reviewed pin is `327d96660f833379076565fe52e79cd6ccd87359`.
+The shared provider setup is ported from
+[upstream PR #12](https://github.com/jyorko/work-jatt/pull/12), merged at
+`026e7fe6eda3742734822f96614ef39250b01d1c`; this fork deliberately invokes
+the pinned installer's default V1 mode.
 
-The upstream revision is recorded in `.devcontainer/plugins.lock`.
-To update or restore the pin, change it to a reviewed full commit SHA from
-`joshyorko/plugins` that contains both RCC catalogs and the V2 installer.
-Run the setup script again and check its component statuses.
-
-Setup reports file staging and live T3 registration separately. `REGISTERED`
-means the running service reported `luna-factory-v2` in its workflow directory.
-For `OFF` or `CONFIGURED_OFF`, check **Settings → Labs → Workflows**. For
-`UNVERIFIED`, check the service log shown by `t3 service status`. Setup leaves
-the service running as it found it.
+Run `bash .devcontainer/scripts/setup-provider-plugins.sh` to inspect or repair
+the setup. It reports provider enablement, V1 files staged for T3, and live
+service registration separately. `REGISTERED` means the running service
+reported `luna-factory@1`. `UNVERIFIED` means no matching service report was
+available. The script does not start or restart T3; enable Workflows in
+Settings → Labs if the service reports it disabled. Start a fresh provider
+session to discover RCC skills and the `luna-factory-t3` skill.
+The upstream merge's live provider discovery and T3 registration were
+unverified; static checks in this repository do not claim that live acceptance.
 
 Run `bash .devcontainer/scripts/setup-provider-plugins.sh --rollback` to remove
-only the provider entries and unchanged V2 files recorded as created by
-Work JATT. If a provider or file has changed since setup, check the reported
-status before attempting manual removal.
-
-Provider receipts are scoped to the active `CODEX_HOME` and `CLAUDE_CONFIG_DIR`.
-Rollback preserves disabled plugins. If Claude retains a marketplace after
-user-scope removal, setup reports `BLOCKED` and keeps its receipt. Older
-receipts omitted the profile path. From the original profile, run
-`bash .devcontainer/scripts/setup-provider-plugins.sh --bind-legacy-profile codex`
-or substitute `claude`, then retry setup or rollback.
+only provider entries and unchanged V1 files recorded as created by Work-JATT.
+Existing settings, V2 workflow files, and any modified or unowned files are
+preserved.
 
 ## Josh Room extension
 

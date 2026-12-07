@@ -1,4 +1,4 @@
-"""Scratch-home checks for the pinned provider plugin and T3 workflow setup."""
+"""Scratch-home checks for pinned provider plugins and Luna Factory V1."""
 
 from __future__ import annotations
 
@@ -89,8 +89,16 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         installer = self.upstream / "plugins/luna-factory-t3/install.sh"
         installer.parent.mkdir(parents=True, exist_ok=True)
         installer.write_text("#!/bin/bash\n")
-        for relative in setup.V2_FILES:
-            path = self.upstream / "plugins/luna-factory-t3/workflows" / relative
+        sources = {
+            "luna-factory.ts": "plugins/luna-factory-t3/workflows/luna-factory.ts",
+            "luna-factory-policy/SKILL.md": "plugins/luna-factory/skills/luna-factory/SKILL.md",
+            "luna-factory-policy/references/routing-and-evidence.md":
+                "plugins/luna-factory/skills/luna-factory/references/routing-and-evidence.md",
+            "user-skills/luna-factory-t3/SKILL.md":
+                "plugins/luna-factory-t3/skills/luna-factory-t3/SKILL.md",
+        }
+        for relative, source in sources.items():
+            path = self.upstream / source
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"// {relative}\n")
 
@@ -109,11 +117,20 @@ class AgentWorkflowSetupTests(unittest.TestCase):
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[0] == "bash":
             stage_root = Path(env["T3CODE_WORKFLOWS"])
-            for relative in setup.V2_FILES:
-                destination = stage_root / relative
+            stage_home = Path(env["HOME"])
+            sources = {
+                "luna-factory.ts": "plugins/luna-factory-t3/workflows/luna-factory.ts",
+                "luna-factory-policy/SKILL.md": "plugins/luna-factory/skills/luna-factory/SKILL.md",
+                "luna-factory-policy/references/routing-and-evidence.md":
+                    "plugins/luna-factory/skills/luna-factory/references/routing-and-evidence.md",
+                "user-skills/luna-factory-t3/SKILL.md":
+                    "plugins/luna-factory-t3/skills/luna-factory-t3/SKILL.md",
+            }
+            for relative, source in sources.items():
+                destination = setup.workflow_destination(stage_root, stage_home, relative)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(self.checkout_path / "plugins/luna-factory-t3/workflows" / relative, destination)
-            return subprocess.CompletedProcess(args, 0, "Installed opt-in Luna Factory V2 at pinned revision\n", "")
+                shutil.copyfile(self.checkout_path / source, destination)
+            return subprocess.CompletedProcess(args, 0, "Installed Luna Factory for T3 at pinned revision\n", "")
         if args[0] == "systemctl":
             return subprocess.CompletedProcess(args, 1, "", "")
         if args[0] == "codex":
@@ -202,7 +219,7 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         return [
             setup.ensure_codex(checkout, self.cache),
             setup.ensure_claude(checkout, self.cache),
-            setup.ensure_t3_v2(checkout, self.home / ".cache/work-jatt"),
+            setup.ensure_t3_v1(checkout, self.home / ".cache/work-jatt", self.workflow_root, self.home),
         ]
 
     def test_reconcile_installs_only_rcc_and_restores_deleted_managed_workflow(self):
@@ -215,18 +232,78 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         self.assertTrue((self.home / ".claude/plugins/cache/plugins/rcc/0.6.1/skills/rcc-core/SKILL.md").is_file())
         self.assertFalse(any("tldr" in item or "bootstrapper" in item for call in self.calls for item in call))
 
-        removed = self.workflow_root / "v2/convergence.ts"
+        removed = self.workflow_root / "luna-factory-policy/SKILL.md"
         removed.unlink()
         before = len(self.calls)
         second = self._run_components(self._setup_checkout())
         self.assertEqual([item.state for item in second], ["READY", "READY", "REPAIRED"])
-        self.assertEqual(removed.read_text(), "// v2/convergence.ts\n")
+        self.assertEqual(removed.read_text(), "// luna-factory-policy/SKILL.md\n")
         repair_calls = self.calls[before:]
         self.assertFalse(any(call[:4] == ("codex", "plugin", "marketplace", "add") for call in repair_calls))
         self.assertFalse(any(call[:3] == ("codex", "plugin", "add") for call in repair_calls))
         self.assertFalse(any(call[:4] == ("claude", "plugin", "install", "rcc@plugins")
                              for call in repair_calls))
         self.assertEqual(sum(call[0] == "git" and "fetch" in call for call in self.calls), 1)
+
+    def test_luna_factory_uses_the_pinned_default_v1_installer(self):
+        checkout = self._setup_checkout()
+        before = len(self.calls)
+        staged = setup.staged_v1_files(checkout)
+        installer_calls = [call for call in self.calls[before:] if call[0] == "bash"]
+        self.assertEqual(len(installer_calls), 1)
+        self.assertEqual(installer_calls[0][-1], checkout.revision)
+        self.assertNotIn("--v2", installer_calls[0])
+        self.assertEqual(set(staged), {str(path) for path in setup.LUNA_FILES})
+
+    def test_repeat_start_is_noop_and_preserves_existing_v2_files(self):
+        checkout = self._setup_checkout()
+        v2_files = {
+            self.workflow_root / "luna-factory-v2.ts": b"existing v2 workflow",
+            self.workflow_root / "v2/convergence.ts": b"existing v2 helper",
+            self.workflow_root / "v2/proof.ts": b"existing v2 helper",
+        }
+        for path, content in v2_files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+
+        first = setup.ensure_t3_v1(checkout, self.cache, self.workflow_root, self.home)
+        self.assertEqual(first.state, "REPAIRED")
+        before = {
+            str(relative): setup.workflow_destination(self.workflow_root, self.home, str(relative)).stat().st_mtime_ns
+            for relative in setup.LUNA_FILES
+        }
+        second = setup.ensure_t3_v1(checkout, self.cache, self.workflow_root, self.home)
+        self.assertEqual(second.state, "READY")
+        self.assertEqual(before, {
+            str(relative): setup.workflow_destination(self.workflow_root, self.home, str(relative)).stat().st_mtime_ns
+            for relative in setup.LUNA_FILES
+        })
+        self.assertEqual({path: path.read_bytes() for path in v2_files}, v2_files)
+
+    def test_setup_only_observes_t3_service_and_does_not_start_or_restart_it(self):
+        checkout = self._setup_checkout()
+        before = len(self.calls)
+        results = setup.setup_workflows(checkout, self.cache)
+        self.assertEqual([item.state for item in results], ["REPAIRED", "UNVERIFIED"])
+        service_calls = [call for call in self.calls[before:] if call[0] == "systemctl"]
+        self.assertTrue(any(call[1:] == ("--user", "show", "t3code.service", "--property=MainPID", "--value")
+                            for call in service_calls))
+        self.assertFalse(any(any(word in {"start", "restart", "stop", "install"} for word in call)
+                             for call in service_calls))
+
+    def test_lifecycle_hooks_run_provider_setup_after_provider_clis_are_available(self):
+        repo = Path(__file__).resolve().parents[1]
+        bootstrap = (repo / ".devcontainer/scripts/bootstrap-review.sh").read_text()
+        runtime = (repo / ".devcontainer/scripts/ensure-review-runtime.sh").read_text()
+        task = (repo / ".vscode/install-t3-service.sh").read_text()
+        self.assertLess(bootstrap.index("run_script install-claude-code.sh"),
+                        bootstrap.index("run_script setup-provider-plugins.sh"))
+        self.assertLess(bootstrap.index("run_script setup-provider-plugins.sh"),
+                        bootstrap.index("run_script install-review-package.sh"))
+        self.assertLess(runtime.index("/install-claude-code.sh"),
+                        runtime.index("/setup-provider-plugins.sh"))
+        self.assertLess(task.index("/setup-provider-plugins.sh"),
+                        task.index("service install"))
 
     def test_conflicting_codex_marketplace_and_explicit_disables_are_preserved(self):
         self.codex_marketplaces = [{"name": "plugins", "root": str(self.root / "someone-elses-plugins")}]
@@ -276,27 +353,27 @@ class AgentWorkflowSetupTests(unittest.TestCase):
 
     def test_unowned_workflow_collision_is_not_overwritten(self):
         self.workflow_root.mkdir(parents=True)
-        target = self.workflow_root / "luna-factory-v2.ts"
+        target = self.workflow_root / "luna-factory.ts"
         target.write_text("user-owned workflow\n")
         checkout = self._setup_checkout()
-        result = setup.ensure_t3_v2(checkout, self.home / ".cache/work-jatt")
+        result = setup.ensure_t3_v1(checkout, self.home / ".cache/work-jatt")
         self.assertEqual(result.state, "BLOCKED")
         self.assertEqual(target.read_text(), "user-owned workflow\n")
-        self.assertFalse((self.workflow_root / "v2/convergence.ts").exists())
+        self.assertFalse((self.workflow_root / "luna-factory-policy/SKILL.md").exists())
 
     def test_rollback_removes_only_workflows_created_by_setup(self):
         checkout = self._setup_checkout()
-        adopted = self.workflow_root / "luna-factory-v2.ts"
+        adopted = self.workflow_root / "luna-factory.ts"
         adopted.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(checkout.path / "plugins/luna-factory-t3/workflows/luna-factory-v2.ts", adopted)
-        result = setup.ensure_t3_v2(checkout, self.home / ".cache/work-jatt")
+        shutil.copyfile(checkout.path / "plugins/luna-factory-t3/workflows/luna-factory.ts", adopted)
+        result = setup.ensure_t3_v1(checkout, self.home / ".cache/work-jatt")
         self.assertEqual(result.state, "REPAIRED")
 
         result = setup.rollback_workflows(self.home / ".cache/work-jatt")
         self.assertEqual(result.state, "READY")
         self.assertTrue(adopted.is_file())
-        self.assertFalse((self.workflow_root / "v2/convergence.ts").exists())
-        self.assertFalse((self.workflow_root / "v2/proof.ts").exists())
+        self.assertFalse((self.workflow_root / "luna-factory-policy/SKILL.md").exists())
+        self.assertFalse((self.workflow_root / "luna-factory-policy/references/routing-and-evidence.md").exists())
 
     def test_claude_rollback_preserves_a_changed_marketplace_source(self):
         checkout = self._setup_checkout()
@@ -333,16 +410,23 @@ class AgentWorkflowSetupTests(unittest.TestCase):
 
     def test_pin_change_preserves_adopted_file_and_previous_installation(self):
         checkout = self._setup_checkout()
-        source = checkout.path / "plugins/luna-factory-t3/workflows"
-        adopted = self.workflow_root / setup.V2_FILES[0]
+        staged = setup.staged_v1_files(checkout)
+        adopted_relative = str(setup.LUNA_FILES[0])
+        adopted = setup.workflow_destination(self.workflow_root, self.home, adopted_relative)
         adopted.parent.mkdir(parents=True)
-        shutil.copyfile(source / adopted.name, adopted)
-        setup.ensure_t3_v2(checkout, self.cache)
-        originals = {p: (self.workflow_root / p).read_bytes() for p in setup.V2_FILES}
-        for p in setup.V2_FILES:
-            (source / p).write_text("next pin")
-        self.assertEqual(setup.ensure_t3_v2(checkout, self.cache).state, "BLOCKED")
-        self.assertEqual(originals, {p: (self.workflow_root / p).read_bytes() for p in setup.V2_FILES})
+        adopted.write_bytes(staged[adopted_relative])
+        setup.ensure_t3_v1(checkout, self.cache, self.workflow_root, self.home)
+        originals = {
+            relative: setup.workflow_destination(self.workflow_root, self.home, str(relative)).read_bytes()
+            for relative in setup.LUNA_FILES
+        }
+        next_pin = {relative: b"next pin" for relative in staged}
+        with patch.object(setup, "staged_v1_files", return_value=next_pin):
+            self.assertEqual(setup.ensure_t3_v1(checkout, self.cache, self.workflow_root, self.home).state, "BLOCKED")
+        self.assertEqual(originals, {
+            relative: setup.workflow_destination(self.workflow_root, self.home, str(relative)).read_bytes()
+            for relative in setup.LUNA_FILES
+        })
 
     def test_interrupted_workflow_publish_keeps_ownership_on_retry_or_rollback(self):
         checkout = self._setup_checkout()
@@ -350,24 +434,24 @@ class AgentWorkflowSetupTests(unittest.TestCase):
         for retry in (True, False):
             with self.subTest(retry=retry):
                 def interrupt(src, dst):
-                    if Path(dst).name == "convergence.ts":
+                    if Path(dst).name == "SKILL.md":
                         raise OSError("simulated interruption after the first file")
                     publish(src, dst)
                 with patch.object(setup.os, "link", side_effect=interrupt):
-                    self.assertEqual(setup.ensure_t3_v2(checkout, self.cache).state, "BLOCKED")
-                self.assertTrue((self.workflow_root / setup.V2_FILES[0]).exists())
+                    self.assertEqual(setup.ensure_t3_v1(checkout, self.cache).state, "BLOCKED")
+                self.assertTrue(setup.workflow_destination(self.workflow_root, self.home, str(setup.LUNA_FILES[0])).exists())
                 if retry:
-                    self.assertEqual(setup.ensure_t3_v2(checkout, self.cache).state, "REPAIRED")
+                    self.assertEqual(setup.ensure_t3_v1(checkout, self.cache).state, "REPAIRED")
                 self.assertEqual(setup.rollback_workflows(self.cache).state, "READY")
-                self.assertFalse(any((self.workflow_root / p).exists() for p in setup.V2_FILES))
+                self.assertFalse(any(setup.workflow_destination(self.workflow_root, self.home, str(p)).exists() for p in setup.LUNA_FILES))
 
     def test_rollback_preflights_workflow_directories(self):
-        setup.ensure_t3_v2(self._setup_checkout(), self.cache)
-        directory = self.workflow_root / "v2"
+        setup.ensure_t3_v1(self._setup_checkout(), self.cache)
+        directory = self.workflow_root / "luna-factory-policy"
         directory.rename(self.root / "original")
         directory.symlink_to(self.root / "original", target_is_directory=True)
         self.assertEqual(setup.rollback_workflows(self.cache).state, "BLOCKED")
-        self.assertTrue(all((self.workflow_root / p).exists() for p in setup.V2_FILES))
+        self.assertTrue(all(setup.workflow_destination(self.workflow_root, self.home, str(p)).exists() for p in setup.LUNA_FILES))
 
     def test_provider_ownership_is_on_disk_before_installation(self):
         checkout = self._setup_checkout()
@@ -462,13 +546,13 @@ class AgentWorkflowSetupTests(unittest.TestCase):
 
     def test_registration_uses_latest_report_for_the_service_directory(self):
         event = ("[13:26:26.855] INFO (#503): Workflows registered\n"
-                 f"  {{ directory: '{self.workflow_root}', workflows: [ 'luna-factory-v2@2' ] }}\n")
+                 f"  {{ directory: '{self.workflow_root}', workflows: [ 'luna-factory@1' ] }}\n")
         def status(text, fresh=True):
             return setup.registration_from_log(text, self.workflow_root, 100, 200, fresh)
         self.assertEqual(status(event), "REGISTERED")
         self.assertIsNone(status(event, False))
         self.assertIsNone(status(event.replace(str(self.workflow_root), "/other")))
-        self.assertEqual(status(event + event.replace("luna-factory-v2@2", "another@1")), "ABSENT")
+        self.assertEqual(status(event + event.replace("luna-factory@1", "another@1")), "ABSENT")
         self.assertEqual(status(event + "[13:27:00.000] INFO (#504): Workflows are off\n"), "OFF")
 
 
