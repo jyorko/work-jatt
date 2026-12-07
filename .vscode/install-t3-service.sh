@@ -8,6 +8,14 @@ cli="${HOME}/.local/bin/t3"
 service_path="${HOME}/.local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 script_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 prerequisite='Use the wolfi-systemd devcontainer from https://github.com/joshyorko/work-jatt/issues/5.'
+config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
+linger_marker="${config_home}/t3code/host-lingering-enabled"
+if [[ $# -ne 0 ]]; then
+    echo 'Usage: bash .vscode/install-t3-service.sh' >&2
+    exit 1
+fi
+. "${script_dir}/t3-environment.sh"
+mode="$(t3_environment)"
 
 fail() {
     echo "ERROR: $*" >&2
@@ -21,6 +29,9 @@ diagnostics() {
 
 user_manager_fail() {
     systemctl status "user@${uid}.service" --no-pager >&2 || true
+    if [[ "${mode}" == host ]]; then
+        fail "$* Check your systemd user session; enable persistence with: sudo loginctl enable-linger ${user}"
+    fi
     fail "$* Repair the container runtime with: /bin/bash \"${script_dir}/../.devcontainer/scripts/ensure-systemd-user-manager.sh\""
 }
 
@@ -43,8 +54,16 @@ service_has_environment() {
     done < "${environment_file}"
 }
 
-[[ "$(id -un)" == vscode && "$(id -u)" -ne 0 ]] || \
-    fail 'Run this task inside the attached Dev Container as the non-root vscode user.'
+user="$(id -un)"
+uid="$(id -u)"
+if [[ "${mode}" == host ]]; then
+    [[ "${uid}" -ne 0 ]] || fail 'Run host setup as your normal user, without sudo.'
+    prerequisite='Host installation requires systemd and an active user manager.'
+else
+    [[ "${user}" == vscode && "${uid}" -ne 0 ]] || \
+        fail 'Run this task inside the attached Dev Container as the non-root vscode user.'
+fi
+echo "==> Detected ${mode} environment"
 [[ "$(cat /proc/1/comm)" == systemd ]] || fail "PID 1 is not systemd. ${prerequisite}"
 for command in curl systemctl busctl loginctl flock readlink; do
     command -v "${command}" >/dev/null || fail "Missing ${command}. ${prerequisite}"
@@ -54,19 +73,31 @@ if command -v python3 >/dev/null; then
 elif command -v python3.13 >/dev/null; then
     python=python3.13
 else
-    fail 'Missing python3 or python3.13. Install Python 3 in the devcontainer before running this task.'
+   fail 'Missing python3 or python3.13. Install Python 3 before running this task.'
 fi
 
-uid="$(id -u)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/${uid}}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
-[[ -S "${XDG_RUNTIME_DIR}/bus" ]] || user_manager_fail "The vscode user bus is missing at ${XDG_RUNTIME_DIR}/bus."
-systemctl is-active --quiet "user@${uid}.service" || user_manager_fail 'The vscode user manager is unavailable.'
-systemctl --user is-active --quiet default.target || user_manager_fail 'Cannot reach the vscode user manager.'
+[[ -S "${XDG_RUNTIME_DIR}/bus" ]] || user_manager_fail "The ${user} user bus is missing at ${XDG_RUNTIME_DIR}/bus."
+systemctl is-active --quiet "user@${uid}.service" || user_manager_fail "The ${user} user manager is unavailable."
+systemctl --user is-active --quiet default.target || user_manager_fail "Cannot reach the ${user} user manager."
 busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.DBus.Peer Ping >/dev/null || \
     user_manager_fail 'Cannot reach systemd through the user bus.'
-[[ "$(loginctl show-user vscode --property=Linger --value)" == yes ]] || \
-    user_manager_fail 'The vscode user manager needs lingering to survive SSH disconnects.'
+if [[ "$(loginctl show-user "${user}" --property=Linger --value)" != yes ]]; then
+    if [[ "${mode}" == host ]]; then
+        echo "==> Enabling lingering for ${user} (sudo authorization required)"
+        sudo -A loginctl enable-linger "${user}" || \
+            user_manager_fail "Could not enable lingering for ${user}."
+        [[ "$(loginctl show-user "${user}" --property=Linger --value)" == yes ]] || \
+            user_manager_fail "Lingering was not enabled for ${user}."
+        mkdir -p "${linger_marker%/*}"
+        chmod 700 "${linger_marker%/*}"
+        printf 'enabled by Work-JATT T3 setup\n' > "${linger_marker}"
+        chmod 600 "${linger_marker}"
+    fi
+    [[ "$(loginctl show-user "${user}" --property=Linger --value)" == yes ]] || \
+        user_manager_fail "The ${user} user manager needs lingering to survive SSH disconnects."
+fi
 manager_state="$(systemctl is-system-running || true)"
 case "${manager_state}" in
     running) ;;
@@ -102,9 +133,11 @@ else
 fi
 [[ -x "${cli}" ]] || fail 'The official installer did not provide ~/.local/bin/t3.'
 
-PATH="${service_path}" /bin/bash "${script_dir}/../.devcontainer/scripts/install-claude-code.sh"
-/bin/bash "${script_dir}/../.devcontainer/scripts/setup-provider-plugins.sh" || \
-    echo 'WARNING: Provider plugin setup failed. T3 service setup will continue; rerun .devcontainer/scripts/setup-provider-plugins.sh to repair.' >&2
+if [[ "${mode}" == container ]]; then
+    PATH="${service_path}" /bin/bash "${script_dir}/../.devcontainer/scripts/install-claude-code.sh"
+    /bin/bash "${script_dir}/../.devcontainer/scripts/setup-provider-plugins.sh" || \
+        echo 'WARNING: Provider plugin setup failed. T3 service setup will continue; rerun .devcontainer/scripts/setup-provider-plugins.sh to repair.' >&2
+fi
 
 # The native service reads this persistent file rather than the IDE task environment.
 "${python}" - <<'PYENV'
@@ -126,7 +159,7 @@ PYENV
 # environment. Devsy injects them into its SSH sessions, which systemd services
 # never see, so copy them into a private file that the unit loads. A value this
 # shell lacks keeps its stored copy.
-config_home="${XDG_CONFIG_HOME:-${HOME}/.config}"
+if [[ "${mode}" == container ]]; then
 environment_file="${config_home}/t3code/service.env"
 drop_in="${config_home}/systemd/user/${unit}.d/service-env.conf"
 carried_names=(
@@ -187,6 +220,7 @@ fi
 # stored copies through the environment so a shell without them still counts.
 GH_TOKEN="${carried[GH_TOKEN]:-}" GITHUB_TOKEN="${carried[GITHUB_TOKEN]:-}" \
     /bin/bash "${script_dir}/../.devcontainer/scripts/configure-github-git.sh"
+fi
 
 echo '==> Installing or repairing the upstream systemd user service'
 "${cli}" service install
@@ -197,13 +231,15 @@ deadline=$((SECONDS + 30))
 while (( SECONDS < deadline )); do
     if systemctl --user is-active --quiet "${unit}"; then
         diagnostics
-        echo "PASS: ${unit} is active as vscode; upstream service setup completed."
-        service_pid="$(systemctl --user show "${unit}" --property=MainPID --value)"
-        if ! service_has_environment "${service_pid}" "PATH=${service_path}"; then
-            echo "NOTE: The running service needs the updated CLI PATH. Restart it after active sessions finish: systemctl --user restart ${unit}"
-        fi
-        if [[ -f "${environment_file}" ]] && ! service_has_environment "${service_pid}"; then
-            echo "NOTE: The running service lacks the current Devsy credentials. Restart it to apply them; this ends running T3 agent sessions: systemctl --user restart ${unit}"
+        echo "PASS: ${unit} is active as ${user}; upstream service setup completed."
+        if [[ "${mode}" == container ]]; then
+            service_pid="$(systemctl --user show "${unit}" --property=MainPID --value)"
+            if ! service_has_environment "${service_pid}" "PATH=${service_path}"; then
+                echo "NOTE: The running service needs the updated CLI PATH. Restart it after active sessions finish: systemctl --user restart ${unit}"
+            fi
+            if [[ -f "${environment_file}" ]] && ! service_has_environment "${service_pid}"; then
+                echo "NOTE: The running service lacks the current Devsy credentials. Restart it to apply them; this ends running T3 agent sessions: systemctl --user restart ${unit}"
+            fi
         fi
         exit 0
     fi

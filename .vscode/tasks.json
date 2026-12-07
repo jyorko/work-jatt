@@ -10,12 +10,42 @@
             "runOptions": {"instanceLimit": 1}
         },
         {
+            "label": "T3: Stop and uninstall service",
+            "type": "process",
+            "command": "/bin/bash",
+            "args": ["${workspaceFolder}/.vscode/uninstall-t3-service.sh", "${input:t3UninstallData}", "${input:t3UninstallConfirm}"],
+            "problemMatcher": [],
+            "runOptions": {"instanceLimit": 1}
+        },
+        {
             "label": "Omarchy: Build and start Webtop",
             "type": "process",
             "command": "/bin/bash",
             "args": ["${workspaceFolder}/.vscode/start-webtop.sh"],
             "problemMatcher": [],
             "runOptions": {"runOn": "default", "instanceLimit": 1}
+        }
+    ],
+    "inputs": [
+        {
+            "id": "t3UninstallData",
+            "type": "pickString",
+            "description": "Choose whether to keep or permanently delete T3 data",
+            "options": [
+                {"label": "Uninstall and keep data and credentials", "value": "--keep-data"},
+                {"label": "Uninstall and delete all data, worktrees, settings and credentials", "value": "--delete-data"}
+            ],
+            "default": "--keep-data"
+        },
+        {
+            "id": "t3UninstallConfirm",
+            "type": "pickString",
+            "description": "Confirm the selected T3 uninstall; deletion cannot be undone",
+            "options": [
+                {"label": "Cancel", "value": "--cancel"},
+                {"label": "Confirm uninstall", "value": "--confirm"}
+            ],
+            "default": "--cancel"
         }
     ]
 }
