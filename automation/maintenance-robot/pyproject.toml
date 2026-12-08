@@ -1,0 +1,9 @@
+# Read by robocorp.tasks, which searches upward from src/maintenance_robot/tasks.py.
+# Project modules are fully auto-logged (calls, arguments, and local variables) into output/log.html.
+
+[tool.robocorp.log]
+log_filter_rules = [
+    # The GitHub client holds the API token and builds its Authorization header;
+    # never record its arguments or locals.
+    {name = "maintenance_robot.common", kind = "exclude"},
+]

@@ -135,7 +135,7 @@ After Codex and Claude Code are available, the container bootstrap and runtime
 repair hooks register the pinned `joshyorko/plugins` marketplace and enable
 RCC Automation for both providers. They also install the native Luna Factory
 V1 workflow and skill. The setup reads `.devcontainer/plugins.lock`; its
-current reviewed pin is `327d96660f833379076565fe52e79cd6ccd87359`.
+current reviewed pin is `435d4d07da4210c3672b97a4c3349a6b87ef0a71`.
 The shared provider setup is ported from
 [upstream PR #12](https://github.com/jyorko/work-jatt/pull/12), merged at
 `026e7fe6eda3742734822f96614ef39250b01d1c`; this fork deliberately invokes
@@ -155,6 +155,17 @@ Run `bash .devcontainer/scripts/setup-provider-plugins.sh --rollback` to remove
 only provider entries and unchanged V1 files recorded as created by Work-JATT.
 Existing settings, V2 workflow files, and any modified or unowned files are
 preserved.
+
+### Keeping pins current
+
+The [RCC Maintenance workflow](.github/workflows/rcc-maintenance.yml) runs the
+[maintenance robot](automation/maintenance-robot/README.md) daily and on
+manual dispatch. It updates `.devcontainer/plugins.lock` (validated with the
+same checkout and Luna Factory V1 staging checks as the setup script), the
+Josh Room pin, [rcc.env](rcc.env), GitHub Actions pins, and the robot's own
+Python packages, then opens or refreshes one pull request on
+`maintenance/automated`. Merging a plugins-pin update and rerunning the setup
+script moves Codex and Claude Code to the new RCC plugin.
 
 ## Josh Room extension
 
@@ -186,15 +197,13 @@ through Amazon Bedrock in `us-east-1`, with the configured reasoning and
 context limits. Other Codex settings are retained.
 
 The version and SHA-256 checksum live in
-[.devcontainer/josh-room.env](.devcontainer/josh-room.env). To update to the
-latest published release, run from the repository root on the host or inside
-the devcontainer:
-
-    bash .vscode/update-josh-room.sh
-
-The updater finds the latest release on GitHub, reads its `SHA256SUMS`, downloads
-and verifies the VSIX, and only then changes the pin. To pin a specific release,
-pass its version and, optionally, a known SHA-256 checksum.
+[.devcontainer/josh-room.env](.devcontainer/josh-room.env). The
+[maintenance robot](automation/maintenance-robot/README.md) keeps them on the
+newest stable `vX.Y.Z-standalone-vsix` release: it reads the release's
+`SHA256SUMS`, downloads and verifies the VSIX with
+`.devcontainer/scripts/stage-josh-room.sh`, and only then proposes the new pin
+in its pull request. To pin a release by hand, edit both values in that file and
+run `bash .devcontainer/scripts/stage-josh-room.sh` to verify them.
 
 The devcontainer extension path stays the same across releases.
 Staging uses the current user's `~/.cache/josh-room`; set

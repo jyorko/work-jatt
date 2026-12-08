@@ -1,0 +1,66 @@
+name: Setup verified RCC
+description: Install or reuse the RCC release pinned in rcc.env, verifying its checksum and exact version.
+
+runs:
+  using: composite
+  steps:
+    - name: Setup verified RCC
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        pin="${GITHUB_WORKSPACE}/rcc.env"
+        if [[ ! -f "${pin}" ]]; then
+          echo "::error::Missing ${pin}"
+          exit 1
+        fi
+        # shellcheck disable=SC1090
+        source "${pin}"
+        if [[ ! "${RCC_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::RCC_VERSION must be a numeric semantic version"
+          exit 1
+        fi
+        if [[ ! "${RCC_LINUX64_SHA256:-}" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::RCC_LINUX64_SHA256 must be 64 lowercase hexadecimal characters"
+          exit 1
+        fi
+        if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
+          echo "::error::This setup action only supports Linux x86_64 runners"
+          exit 1
+        fi
+
+        verify_rcc() {
+          local candidate="$1"
+          [[ -x "${candidate}" ]] || return 1
+          echo "${RCC_LINUX64_SHA256}  ${candidate}" | sha256sum --check --status || return 1
+          "${candidate}" --silent version 2>&1 | grep -Eq "(^|[^0-9])${RCC_VERSION//./\\.}([^0-9]|$)"
+        }
+
+        existing="$(type -P rcc || true)"
+        if [[ -n "${existing}" ]] && verify_rcc "${existing}"; then
+          echo "Using verified preinstalled RCC ${RCC_VERSION}: ${existing}"
+          echo "$(dirname "${existing}")" >> "${GITHUB_PATH}"
+          exit 0
+        fi
+
+        install_dir="${RUNNER_TEMP}/rcc/v${RCC_VERSION}"
+        install_path="${install_dir}/rcc"
+        download_path="${install_path}.download"
+        mkdir -p "${install_dir}"
+        if ! verify_rcc "${install_path}"; then
+          rm -f "${download_path}"
+          curl --fail --location --silent --show-error \
+            --retry 8 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
+            "https://github.com/joshyorko/rcc/releases/download/v${RCC_VERSION}/rcc-linux64" \
+            --output "${download_path}"
+          echo "${RCC_LINUX64_SHA256}  ${download_path}" | sha256sum --check --strict
+          chmod 0755 "${download_path}"
+          mv -f "${download_path}" "${install_path}"
+        fi
+        verify_rcc "${install_path}" || {
+          echo "::error::Installed RCC failed checksum or exact-version verification"
+          exit 1
+        }
+        # Prepend so this exact binary wins over any other rcc on the runner.
+        echo "${install_dir}" >> "${GITHUB_PATH}"
+        "${install_path}" --silent version

@@ -1,4 +1,5 @@
 {
+  "$schema": "../../.vscode/devsy-devcontainer.schema.json",
   "name": "Work-Jatt Webtop",
   "initializeCommand": ["bash", "${localWorkspaceFolder}/.devcontainer/webtop/initialize.sh", "${localWorkspaceFolder}"],
   "dockerComposeFile": ["compose.yaml", "compose.extensions.yaml"],

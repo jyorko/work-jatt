@@ -1,0 +1,9 @@
+{
+  "workflows_dir": ".github/workflows",
+  "actions": {
+    "actions/checkout": {"max_major": 7},
+    "actions/cache": {"max_major": 6},
+    "actions/upload-artifact": {"max_major": 7},
+    "peter-evans/create-pull-request": {"max_major": 8}
+  }
+}

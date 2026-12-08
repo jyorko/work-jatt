@@ -1,0 +1,5 @@
+{
+  "repo": "joshyorko/josh-room",
+  "pin_file": ".devcontainer/josh-room.env",
+  "stage_script": ".devcontainer/scripts/stage-josh-room.sh"
+}

@@ -1,0 +1,149 @@
+name: RCC Maintenance
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Daily at 06:17 UTC.
+    - cron: "17 6 * * *"
+
+concurrency:
+  group: rcc-maintenance
+  cancel-in-progress: false
+
+env:
+  ROBOCORP_HOME: ${{ github.workspace }}/.rcc_home
+  RCC_CACHE_VERSION: v1
+  ROBOT: automation/maintenance-robot/robot.yaml
+  ROBOT_OUTPUT: automation/maintenance-robot/output
+
+jobs:
+  maintenance:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      MAINTENANCE_TARGET_BRANCH: main
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup RCC from rcc.env
+        uses: ./.github/actions/setup-rcc
+
+      - name: Cache ROBOCORP_HOME
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ env.ROBOCORP_HOME }}
+          key: rcc-home-work-jatt-${{ env.RCC_CACHE_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rcc.env', 'automation/maintenance-robot/robot.yaml', 'automation/maintenance-robot/conda.yaml') }}
+          restore-keys: |
+            rcc-home-work-jatt-${{ env.RCC_CACHE_VERSION }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Disable RCC telemetry
+        run: rcc --silent config identity -t
+
+      - name: Test maintenance robot
+        run: rcc run -r "${ROBOT}" -t unit-tests --silent
+
+      - name: Run maintenance robot
+        id: robot
+        # A failed phase keeps the other phases' verified edits; the last step fails the run.
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: rcc run -r "${ROBOT}" -t maintenance --silent
+
+      # The robot ran in the pre-update environment. Before any PR opens, install
+      # the candidate RCC from the updated rcc.env and rebuild the robot from its
+      # updated conda.yaml, so a bad self-update cannot break the next run.
+      - name: Setup candidate RCC from updated rcc.env
+        uses: ./.github/actions/setup-rcc
+
+      - name: Validate updated maintenance robot environment
+        run: |
+          rcc --silent config identity -t
+          rcc run -r "${ROBOT}" -t unit-tests --silent
+
+      - name: Upload maintenance report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: work-jatt-maintenance-report
+          path: |
+            ${{ env.ROBOT_OUTPUT }}/maintenance_report.json
+            ${{ env.ROBOT_OUTPUT }}/maintenance_pr_body.md
+          if-no-files-found: warn
+
+      - name: Guard against committing RCC cache
+        run: |
+          if git status --porcelain --untracked-files=all | grep -Eq '(^|[[:space:]]|-> )(\.rcc_home|\.tools|automation/maintenance-robot/output)/'; then
+            echo "ERROR: RCC cache, tools, or robot output appear in git status; they must stay ignored."
+            git status --porcelain --untracked-files=all
+            exit 1
+          fi
+
+      - name: Hold back workflow edits without a workflow-capable token
+        env:
+          HAS_MAINTENANCE_TOKEN: ${{ secrets.MAINTENANCE_TOKEN != '' }}
+        run: |
+          body="${ROBOT_OUTPUT}/maintenance_pr_body.md"
+          if [ "${HAS_MAINTENANCE_TOKEN}" != "true" ] && ! git diff --quiet -- .github; then
+            git diff --stat -- .github
+            git checkout -- .github
+            printf '\n> [!NOTE]\n> GitHub Actions pin updates were held back. Pushing `.github/` changes needs a `MAINTENANCE_TOKEN` secret with Workflows write access.\n' >> "${body}"
+          fi
+          cat "${body}" >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Check for changes
+        id: changes
+        run: |
+          if [ -n "$(git status --porcelain -- .devcontainer rcc.env README.md automation .github)" ]; then
+            echo "changes=true" >> "$GITHUB_OUTPUT"
+            git status --short
+          else
+            echo "changes=false" >> "$GITHUB_OUTPUT"
+            echo "No maintenance changes; skipping PR."
+          fi
+
+      - name: Create or update pull request
+        if: steps.changes.outputs.changes == 'true'
+        id: create-pr
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1  # v8.1.3
+        with:
+          # GITHUB_TOKEN opens PRs only when Settings > Actions > General allows it,
+          # and it cannot push .github/ changes. MAINTENANCE_TOKEN covers both.
+          token: ${{ secrets.MAINTENANCE_TOKEN || github.token }}
+          commit-message: "chore: automated maintenance updates"
+          title: "chore: automated maintenance updates"
+          body-path: ${{ env.ROBOT_OUTPUT }}/maintenance_pr_body.md
+          branch: maintenance/automated
+          delete-branch: true
+          base: ${{ env.MAINTENANCE_TARGET_BRANCH }}
+          committer: Work-JATT Maintenance Robot <41898282+github-actions[bot]@users.noreply.github.com>
+          author: Work-JATT Maintenance Robot <41898282+github-actions[bot]@users.noreply.github.com>
+          add-paths: |
+            .devcontainer/plugins.lock
+            .devcontainer/josh-room.env
+            README.md
+            rcc.env
+            automation/maintenance-robot/conda.yaml
+            .github/workflows/*.yml
+            .github/actions/**
+
+      - name: Report pull request
+        if: steps.changes.outputs.changes == 'true'
+        run: |
+          if [ -z "${{ steps.create-pr.outputs.pull-request-number }}" ]; then
+            echo "ERROR: maintenance changed files but no pull request was created or updated."
+            exit 1
+          fi
+          echo "Pull request #${{ steps.create-pr.outputs.pull-request-number }}: ${{ steps.create-pr.outputs.pull-request-url }}"
+
+      - name: Fail when a maintenance phase failed
+        if: steps.robot.outcome == 'failure'
+        run: |
+          echo "One or more maintenance phases failed; see the maintenance report artifact."
+          exit 1

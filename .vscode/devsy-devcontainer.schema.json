@@ -3,6 +3,10 @@
     "title": "Devsy devcontainer configuration",
     "type": "object",
     "properties": {
+        "workspaceMount": {
+            "type": "string",
+            "description": "Devsy mount for the workspace. An empty string suppresses Devsy's default bind mount so Docker Compose owns the workspace mount, including for dockerComposeFile configurations."
+        },
         "customizations": {
             "type": "object",
             "properties": {

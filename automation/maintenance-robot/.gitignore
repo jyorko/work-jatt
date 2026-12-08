@@ -1,0 +1,5 @@
+output/
+__pycache__/
+# The maintenance robot updates conda.yaml itself. A committed freeze would take
+# precedence and keep the old transitive pins, so freezes stay local.
+environment_*_freeze.yaml

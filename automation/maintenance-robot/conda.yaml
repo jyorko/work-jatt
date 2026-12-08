@@ -1,0 +1,24 @@
+# Work-JATT maintenance robot dependencies.
+# Explicit layers so the uv provider tool is pinned: the tool-lock comes from
+# `rcc holotree uv-lock --version X.Y.Z` and the maintenance robot keeps it current.
+# The lock is Linux x86_64 only, matching CI and .github/actions/setup-rcc
+# (portable pinning: https://github.com/joshyorko/rcc/issues/320).
+
+dependencies: rcc-provider-plan-v1
+rcc:
+  schema-version: 1
+  layers:
+    - provider: uv-runtime
+      tool-lock:
+        version: 0.13.13
+        target: x86_64-unknown-linux-gnu
+        archiveSHA256: f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+        binarySHA256: fda5e412160c585c039bea2c455e43e7d1897f9894a2a76e5f6530fd8be7f313
+      packages:
+        - python=3.13.11
+    # Inherits the uv-runtime layer's tool-lock.
+    - provider: uv
+      packages:
+        - robocorp-tasks==4.1.1
+        - robocorp-log==3.1.7
+        - robocorp-truststore==0.9.1
