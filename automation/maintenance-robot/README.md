@@ -76,8 +76,8 @@ Unit tests use synthetic releases and need no network. The two
 
 ## CI
 
-`.github/workflows/rcc-maintenance.yml` runs daily at 06:17 UTC and on manual
-dispatch:
+`.github/workflows/rcc-maintenance.yml` runs only on manual dispatch (Actions tab
+or `gh workflow run rcc-maintenance.yml`):
 
 1. Installs RCC from `rcc.env`, caches `ROBOCORP_HOME`, and runs `unit-tests`.
 2. Runs `maintenance`. A failed phase does not stop the run.

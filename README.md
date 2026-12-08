@@ -159,8 +159,8 @@ preserved.
 ### Keeping pins current
 
 The [RCC Maintenance workflow](.github/workflows/rcc-maintenance.yml) runs the
-[maintenance robot](automation/maintenance-robot/README.md) daily and on
-manual dispatch. It updates `.devcontainer/plugins.lock` (validated with the
+[maintenance robot](automation/maintenance-robot/README.md) only when it is
+dispatched manually. It updates `.devcontainer/plugins.lock` (validated with the
 same checkout and Luna Factory V1 staging checks as the setup script), the
 Josh Room pin, [rcc.env](rcc.env), GitHub Actions pins, and the robot's own
 Python packages, then opens or refreshes one pull request on

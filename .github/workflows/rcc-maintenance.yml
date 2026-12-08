@@ -1,10 +1,8 @@
 name: RCC Maintenance
 
 on:
+  # Manual only: run it from the Actions tab or `gh workflow run rcc-maintenance.yml`.
   workflow_dispatch:
-  schedule:
-    # Daily at 06:17 UTC.
-    - cron: "17 6 * * *"
 
 concurrency:
   group: rcc-maintenance
