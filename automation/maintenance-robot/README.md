@@ -16,22 +16,15 @@ the other phases still run.
 | Josh Room VSIX | `josh_room.json` | `.devcontainer/josh-room.env` | Newest stable `vX.Y.Z-standalone-vsix` release; checksum from its `SHA256SUMS`, cross-checked against GitHub's asset digest; VSIX downloaded and verified by `.devcontainer/scripts/stage-josh-room.sh` |
 | RCC release | `rcc.json` | `rcc.env` | Newest stable `joshyorko/rcc` release (`max_major: null` means no cap); checksum is GitHub's SHA-256 asset digest |
 | GitHub Actions | `github_actions.json` | `.github/workflows/*.yml`, `.github/actions/*/action.yml` | Newest stable release within `max_major`, pinned as `owner/repo@<commit>  # <tag>` |
-| Python packages | `python_packages.json` | this robot's `conda.yaml` pip pins | Newest stable, unyanked PyPI release within `max_major` (`null` means no cap) |
-| uv provider tool | `uv_tool.json` | `rcc.uv-version` in this robot's `conda.yaml` | Newest stable `astral-sh/uv` release within `max_major` |
+| Python packages | `python_packages.json` | this robot's `conda.yaml` PyPI pins | Newest stable, unyanked PyPI release within `max_major` (`null` means no cap) |
 
 The phases never downgrade, and they ignore drafts and prereleases.
 
-The robot requires RCC v18.20.1 or newer. One exact `rcc.uv-version` pin
-selects uv for both `uv-runtime` (Python) and `uv` (PyPI packages). The
-`pip:` group lists those packages. The task itself needs no uv package.
-
-We deliberately replaced the Linux-specific `tool-lock` and its committed
-archive and binary checksums with RCC-managed release verification. The
-updater edits only the version scalar. During provisioning, RCC selects the
-platform download, verifies its checksums and caches the verified tool.
-CI rebuilds the candidate environment before opening a PR, so a failed
-download or verification blocks the PR. The RCC executable itself remains
-checksum-pinned in `rcc.env`, and CI still runs on Linux x86_64.
+RCC uses uv-native mode with `python` and `uv` as top-level dependencies and
+no Conda channels. The Python packages phase updates the uv version along
+with the PyPI packages. It adds or repairs the inline PyPI project link for
+each allowlisted package, even when its version is current. RCC verifies
+and caches uv when building the environment.
 
 `conda.yaml` is the robot's environment source of truth. `robot.yaml` lists
 top-level `environment_*_freeze.yaml` files ahead of it, but they are ignored
@@ -47,34 +40,38 @@ version literals into workflows.
 ## Logging
 
 `robocorp.tasks` auto-logs project code (calls, arguments, and local variables)
-into `output/log.html`. `pyproject.toml` excludes `maintenance_robot.common`,
-the GitHub client that holds the API token. The `maintenance` task also marks
+into `output/log.html`. `pyproject.toml` excludes the GitHub client and
+`subprocess` so the saved login stays out of the log. The `maintenance` task also marks
 `token`, `authorization`, and `secret` as sensitive variable names and hides
-the `GITHUB_TOKEN`/`GH_TOKEN` values. By default `robocorp.log` only treats
-names containing `password` or `passwd` as sensitive. Phase summaries are
-printed to the console with `log.console_message` and added to `log.html` as
-`log.info`/`log.warn`/`log.critical` messages and a summary table.
+the `GITHUB_TOKEN`/`GH_TOKEN` values.
+
+[Actions Robot Utils](https://github.com/joshyorko/actions/tree/community/robot-utils)
+reports each phase as it finishes through `ProgressTracker` and `RobotLog`.
+The RCC console and the existing Robocorp Log report show the same checkpoints.
 
 ## Certificates
 
-`robocorp-truststore` lets `robocorp.tasks` make Python's `ssl` use the
-operating system's certificate store (for example behind a TLS-inspecting
-proxy). Without it, every task run warns. The phases' own network calls go
-through `curl` and `git`, which already use the system store.
+`robocorp.tasks` loads `truststore` to use the operating system's certificates
+for Python HTTPS requests. The phases also use `curl` and `git`, which already
+use the system store.
 
 ## Local commands
 
-From the repository root:
+Run these commands from the repository root. Use a dedicated Holotree space
+so another robot using RCC's default `user` space cannot replace the Python
+environment while maintenance is running.
 
 ```bash
-rcc run -r automation/maintenance-robot/robot.yaml -t unit-tests --silent
-GITHUB_TOKEN="$(gh auth token)" rcc run -r automation/maintenance-robot/robot.yaml -t maintenance --silent
+rcc run --space work-jatt-maintenance -r automation/maintenance-robot/robot.yaml -t unit-tests --silent
+rcc run --space work-jatt-maintenance -r automation/maintenance-robot/robot.yaml -t maintenance --silent
 git diff
 ```
 
 `maintenance` edits the working tree and writes `output/maintenance_report.json`,
 `output/maintenance_pr_body.md`, and `output/log.html`; it does not commit or
-push. Without a token, GitHub API calls are limited to 60 an hour.
+push. For GitHub API requests the robot tries `GITHUB_TOKEN`, then `GH_TOKEN`,
+then the saved login from `gh auth token --hostname github.com`. Without a
+token it uses GitHub's anonymous limit of 60 requests per hour.
 
 Unit tests use synthetic releases and need no network. The two
 `test_tasks.py` checks need `robocorp-log` and skip on host Python.

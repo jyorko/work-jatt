@@ -37,7 +37,6 @@ def editable_files():
              allowlist("josh_room.json")["pin_file"], allowlist("rcc.json")["pin_file"]]
     for policy in allowlist("python_packages.json")["packages"].values():
         files += policy["targets"]
-    files.append(allowlist("uv_tool.json")["conda_file"])
     workflows = REPO_ROOT / allowlist("github_actions.json")["workflows_dir"]
     files += [str(path.relative_to(REPO_ROOT)) for path in workflows.glob("*.yml")]
     files += [str(path.relative_to(REPO_ROOT)) for path in (REPO_ROOT / ".github/actions").glob("*/action.yml")]
@@ -71,15 +70,6 @@ class ContractTests(unittest.TestCase):
                 with self.subTest(package=package, target=target):
                     self.assertEqual(len(pattern.findall((REPO_ROOT / target).read_text())), 1)
 
-    def test_conda_yaml_pins_uv_for_both_providers(self):
-        from maintenance_robot.uv_tool import read_pin
-
-        relative = allowlist("uv_tool.json")["conda_file"]
-        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
-        self.assertIsNotNone(semver(read_pin(text, relative)["version"]))
-        self.assertIn("package-managers: {conda: uv-runtime, pypi: uv}", text)
-        self.assertNotIn("tool-lock:", text)
-
     def test_rcc_version_lives_only_in_rcc_env(self):
         for path in (REPO_ROOT / ".github").rglob("*.yml"):
             text = path.read_text(encoding="utf-8")
@@ -100,9 +90,8 @@ class ContractTests(unittest.TestCase):
 
     def test_phase_registry_matches_allowlist_files(self):
         names = {name for name, _, _ in PHASES}
-        self.assertEqual(names, {"plugins_pin", "josh_room", "rcc", "github_actions", "python_packages", "uv_tool"})
-        expected = {"plugins_pin.json", "josh_room.json", "rcc.json", "github_actions.json", "python_packages.json",
-                    "uv_tool.json"}
+        self.assertEqual(names, {"plugins_pin", "josh_room", "rcc", "github_actions", "python_packages"})
+        expected = {f"{name}.json" for name in names}
         self.assertEqual({path.name for path in (ROBOT_ROOT / "allowlists").glob("*.json")}, expected)
 
     def test_robot_environment_comes_from_conda_yaml(self):

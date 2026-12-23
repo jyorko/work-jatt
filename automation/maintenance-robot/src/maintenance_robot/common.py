@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from typing import Any, Callable
 
@@ -79,7 +80,26 @@ class GitHub:
 
     def __init__(self, runner: Runner = subprocess.run, token: str | None = None):
         self.runner = runner
-        self.token = token if token is not None else os.environ.get("GITHUB_TOKEN", "")
+        self.token = token
+
+    @staticmethod
+    def _gh_cli_token() -> str:
+        """Use the GitHub CLI's saved login when no token environment variable is set."""
+        gh = shutil.which("gh")
+        if not gh:
+            return ""
+        try:
+            result = subprocess.run(
+                [gh, "auth", "token", "--hostname", "github.com"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        return result.stdout.strip() if result.returncode == 0 else ""
 
     def _curl(self, url: str, headers: list[str], timeout: int) -> str:
         args = [
@@ -90,9 +110,12 @@ class GitHub:
         for header in headers:
             args += ["--header", header]
         stdin = ""
-        if self.token and url.startswith(API):
-            args += ["--header", "@-"]
-            stdin = f"Authorization: Bearer {self.token}\n"
+        if url.startswith(API + "/"):
+            if self.token is None:
+                self.token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or self._gh_cli_token()
+            if self.token:
+                args += ["--header", "@-"]
+                stdin = f"Authorization: Bearer {self.token}\n"
         args.append(url)
         try:
             result = self.runner(args, input=stdin, capture_output=True, text=True, check=False, timeout=timeout + 30)

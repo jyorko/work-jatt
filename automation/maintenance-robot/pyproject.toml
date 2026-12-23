@@ -6,4 +6,6 @@ log_filter_rules = [
     # The GitHub client holds the API token and builds its Authorization header;
     # never record its arguments or locals.
     {name = "maintenance_robot.common", kind = "exclude"},
+    # subprocess.run's return value includes stdout from gh auth token.
+    {name = "subprocess", kind = "exclude"},
 ]

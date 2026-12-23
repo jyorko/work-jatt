@@ -2,7 +2,7 @@
 
 tasks:
   maintenance:
-    shell: python -m robocorp.tasks run src/maintenance_robot/tasks.py -t maintenance
+    shell: python -u -m robocorp.tasks run src/maintenance_robot/tasks.py -t maintenance
 
   unit-tests:
     shell: python -m unittest discover -s tests -v

@@ -1,5 +1,13 @@
 {
   "packages": {
+    "actions-robot-utils": {
+      "max_major": 0,
+      "targets": ["automation/maintenance-robot/conda.yaml"]
+    },
+    "uv": {
+      "max_major": null,
+      "targets": ["automation/maintenance-robot/conda.yaml"]
+    },
     "robocorp-tasks": {
       "max_major": 4,
       "targets": ["automation/maintenance-robot/conda.yaml"]
@@ -8,7 +16,7 @@
       "max_major": 3,
       "targets": ["automation/maintenance-robot/conda.yaml"]
     },
-    "robocorp-truststore": {
+    "truststore": {
       "max_major": 0,
       "targets": ["automation/maintenance-robot/conda.yaml"]
     }

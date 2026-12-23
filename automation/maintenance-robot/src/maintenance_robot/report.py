@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from maintenance_robot import github_actions, josh_room, plugins_pin, python_packages, rcc_release, uv_tool
+from maintenance_robot import github_actions, josh_room, plugins_pin, python_packages, rcc_release
 from maintenance_robot.common import MaintenanceError, PhaseResult
 
 Phase = tuple[str, str, Callable[[Path, Path], PhaseResult]]
@@ -16,20 +16,21 @@ PHASES: tuple[Phase, ...] = (
     ("rcc", "RCC release", rcc_release.update),
     ("github_actions", "GitHub Actions", github_actions.update),
     ("python_packages", "Python packages", python_packages.update),
-    ("uv_tool", "uv provider tool", uv_tool.update),
 )
 
 
-def run_phases(repo_root: Path, allowlists: Path, phases: tuple[Phase, ...] = PHASES) -> list[PhaseResult]:
+def run_phases(repo_root: Path, allowlists: Path, phases: tuple[Phase, ...] = PHASES, *,
+               on_result: Callable[[int, PhaseResult], None] | None = None) -> list[PhaseResult]:
     """A failing phase records its error and leaves its files untouched; later phases still run."""
     results = []
     for name, title, run in phases:
         try:
-            results.append(run(repo_root, allowlists))
+            result = run(repo_root, allowlists)
         except (MaintenanceError, OSError, ValueError, KeyError, TypeError) as exc:
-            failed = PhaseResult(name, title)
-            failed.errors.append(str(exc) or type(exc).__name__)
-            results.append(failed)
+            result = PhaseResult(name, title, errors=[str(exc) or type(exc).__name__])
+        results.append(result)
+        if on_result:
+            on_result(len(results), result)
     return results
 
 
@@ -42,7 +43,7 @@ def to_report(results: list[PhaseResult]) -> dict:
 
 
 def render_pr_body(results: list[PhaseResult]) -> str:
-    updated = [result for result in results if result.updated]
+    updated = [result for result in results if result.changes]
     lines = ["## Automated maintenance", ""]
     if updated:
         lines += ["| Area | Item | Before | After |", "|---|---|---|---|"]

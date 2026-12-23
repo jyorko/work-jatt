@@ -1,7 +1,6 @@
 """Keep allowlisted `name==X.Y.Z` pins on the newest stable PyPI release.
 
 `max_major` caps the major version, or `null` follows the newest release.
-The uv provider tool is pinned by `rcc.uv-version`; see `uv_tool.py`.
 """
 
 from __future__ import annotations
@@ -21,13 +20,19 @@ def _key(version: str) -> tuple[int, ...]:
 
 
 def pin_pattern(package: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<![\w.-]){re.escape(package)}==(?P<version>[0-9][0-9A-Za-z.]*)")
+    return re.compile(
+        rf"^(?P<prefix>[ \t]*-[ \t]+{re.escape(package)}==)(?P<version>[0-9][0-9A-Za-z.]*)"
+        r"[ \t]*(?:#[ \t]*(?P<comment>[^\r\n]*))?(?=\r?$)",
+        re.M,
+    )
 
 
-def latest_version(client: GitHub, package: str, max_major: int | None) -> str:
+def latest_release(client: GitHub, package: str, max_major: int | None) -> tuple[str, str]:
     data = client.text(f"https://pypi.org/pypi/{package}/json")
     try:
-        releases = json.loads(data)["releases"]
+        metadata = json.loads(data)
+        releases = metadata["releases"]
+        project = metadata.get("info", {}).get("name", package)
     except (ValueError, KeyError, TypeError) as exc:
         raise MaintenanceError(f"PyPI returned an unexpected answer for {package}") from exc
     versions = [
@@ -38,7 +43,7 @@ def latest_version(client: GitHub, package: str, max_major: int | None) -> str:
     if not versions:
         cap = f" within major {max_major}" if max_major is not None else ""
         raise MaintenanceError(f"PyPI has no stable {package} release{cap}")
-    return max(versions, key=_key)
+    return max(versions, key=_key), f"https://pypi.org/project/{project}"
 
 
 def _policy(package: str, policy: object) -> tuple[int | None, list]:
@@ -56,7 +61,7 @@ def update(repo_root: Path, allowlists: Path, *, client: GitHub | None = None) -
     client = client or GitHub()
     for package, policy in sorted(config["packages"].items()):
         max_major, targets = _policy(package, policy)
-        latest = latest_version(client, package, max_major)
+        latest, link = latest_release(client, package, max_major)
         pattern = pin_pattern(package)
         for target in targets:
             relative = repo_relative(target, f"{package} target")
@@ -65,14 +70,20 @@ def update(repo_root: Path, allowlists: Path, *, client: GitHub | None = None) -
             matches = list(pattern.finditer(text))
             if len(matches) != 1:
                 raise MaintenanceError(f"{relative} must pin {package}== exactly once")
-            current = matches[0]["version"]
-            if STABLE.fullmatch(current) and _key(current) >= _key(latest):
+            match = matches[0]
+            current = match["version"]
+            version = current if STABLE.fullmatch(current) and _key(current) >= _key(latest) else latest
+            note = re.sub(r"^https?://pypi\.org/project/\S+\s*", "", match["comment"] or "")
+            pin = match["prefix"] + version
+            line = f"{pin} # {link}" + (f"  {note}" if note else "")
+            if line == match[0]:
                 continue
-            start, end = matches[0].span("version")
-            path.write_text(text[:start] + latest + text[end:], encoding="utf-8")
+            path.write_text(text[:match.start()] + line + text[match.end():], encoding="utf-8")
             result.touched(relative)
-            result.change(f"`{package}` in `{relative}`", current, latest,
-                          f"https://pypi.org/project/{package}/{latest}/")
-    if not result.changes:
+            if current != version:
+                result.change(f"`{package}` in `{relative}`", current, version, f"{link}/{version}/")
+            else:
+                result.notes.append(f"Refreshed the PyPI link for {package} in {relative}")
+    if not result.updated:
         result.notes.append("all allowlisted packages already pin the newest allowed release")
     return result
