@@ -24,6 +24,22 @@
             "args": ["${workspaceFolder}/.vscode/start-webtop.sh"],
             "problemMatcher": [],
             "runOptions": {"runOn": "default", "instanceLimit": 1}
+        },
+        {
+            "label": "Harvester: Pre-bake VM image",
+            "detail": "Discover Harvester images & templates dynamically, bake a reusable VM image, and optionally update Devsy",
+            "type": "process",
+            "command": "/usr/bin/env",
+            "args": ["python3", "${workspaceFolder}/.vscode/bake-harvester-image.py"],
+            "problemMatcher": [],
+            "presentation": {
+                "echo": false,
+                "reveal": "always",
+                "focus": true,
+                "panel": "dedicated",
+                "clear": true
+            },
+            "runOptions": {"instanceLimit": 1}
         }
     ],
     "inputs": [
