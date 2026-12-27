@@ -1,9 +1,15 @@
-FROM ghcr.io/joshyorko/room-of-requirement:wolfi-systemd
+FROM ghcr.io/joshyorko/room-of-requirement@sha256:e70edafbde3c0ab5a2611fca5b7f19b8e7dfbcc55760e915f0becf1d9ca3dfcb
 
 USER vscode
 RUN export NONINTERACTIVE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_AUTO_UPDATE=1 \
       PATH="/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:${PATH}" && \
-    brew install -y gh yq python && \
-    brew cleanup
+    brew install -y gh yq python && brew cleanup
 
 USER root
+RUN --mount=type=tmpfs,target=/tmp \
+    export HOME=/tmp/jatt-home CODEX_NON_INTERACTIVE=1 && mkdir -p "$HOME" && \
+    curl -fsSL https://chatgpt.com/codex/install.sh -o /tmp/install-codex && sh /tmp/install-codex && \
+    curl -fsSL https://claude.ai/install.sh -o /tmp/install-claude && bash /tmp/install-claude latest && \
+    mkdir -p /opt/jatt && cp -aL "$HOME/.codex/packages/standalone/current" /opt/jatt/codex && \
+    install -m 0755 "$HOME/.local/bin/claude" /opt/jatt/claude && \
+    /opt/jatt/codex/bin/codex --version && /opt/jatt/claude --version

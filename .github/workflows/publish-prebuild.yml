@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'jyorko/work-jatt' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       IMAGE: ghcr.io/jyorko/work-jatt-prebuild
@@ -36,11 +36,13 @@ jobs:
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             -t "$IMAGE:$GITHUB_SHA" "$context"
-          docker run --rm --user vscode --entrypoint /bin/bash "$IMAGE:$GITHUB_SHA" -ec '
+          docker run --rm --pull=never --network none --user vscode --entrypoint /bin/bash "$IMAGE:$GITHUB_SHA" -ec '
             export PATH="/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:$PATH"
             for tool in gh yq python3; do
               command -v "$tool"
             done
+            /opt/jatt/codex/bin/codex --version
+            /opt/jatt/claude --version
           '
       - name: Publish image and record digest
         env:
@@ -49,8 +51,10 @@ jobs:
           set -euo pipefail
           trap 'docker logout ghcr.io >/dev/null' EXIT
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          id="$(docker image inspect --format '{{.Id}}' "$IMAGE:$GITHUB_SHA")"
           docker push "$IMAGE:$GITHUB_SHA"
           digest="$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{json .Manifest.Digest}}' | jq -er 'select(test("^sha256:[0-9a-f]{64}$"))')"
           docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
           docker push "$IMAGE:latest"
           printf 'Harvester image `%s@%s`\n' "$IMAGE" "$digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf 'Linux amd64 image ID `%s`\n' "$id" | tee -a "$GITHUB_STEP_SUMMARY"

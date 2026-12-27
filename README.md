@@ -275,11 +275,14 @@ forwarding.
 
 ## Harvester registry image
 
-The **Publish Harvester image** workflow builds the Work-JATT command-line tools
-into `ghcr.io/jyorko/work-jatt-prebuild`. It tags each image with its Git commit
-and records the digest in the run summary. Give the Harvester Docker host pull
-access to the private package, then set `WORK_JATT_IMAGE` in
-`.devcontainer/webtop/.env` to the digest reference from that summary.
+The **Publish Harvester image** workflow builds `ghcr.io/jyorko/work-jatt-prebuild`
+from the pinned Wolfi systemd base. It checks gh, yq and Python and runs
+`/opt/jatt/codex/bin/codex --version` and `/opt/jatt/claude --version`
+offline as `vscode` before registry login. Only upstream main publishes.
+The run summary records the digest and Linux amd64 image ID for VM baking.
+Verify anonymous pull access before pinning a new digest in the baker.
+For direct Compose use, set `WORK_JATT_IMAGE` in `.devcontainer/webtop/.env`
+to the digest reference from that summary.
 
 Devsy resolves the image from the Compose service for this workspace.
 `--prebuild-repo` applies to Devsy's image build lookup and does not select
