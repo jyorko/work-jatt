@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare provider skills, tester MCP registration and Luna Factory V1 for this user."""
+"""Prepare provider skills, tester MCP registration and Luna Factory for this user."""
 
 from __future__ import annotations
 
@@ -30,12 +30,8 @@ MARKETPLACE = "plugins"
 PLUGIN_ID = "rcc@plugins"
 PLUGIN_RELATIVE_PATH = Path("plugins/rcc")
 LUNA_INSTALLER = Path("plugins/luna-factory-t3/install.sh")
-LUNA_FILES = (
-    Path("luna-factory.ts"),
-    Path("luna-factory-policy/SKILL.md"),
-    Path("luna-factory-policy/references/routing-and-evidence.md"),
-    Path("user-skills/luna-factory-t3/SKILL.md"),
-)
+LUNA_SKILL = Path("user-skills/luna-factory-t3")
+LUNA_REGISTRATIONS = {"luna-factory@1", "luna-factory@2", "luna-factory-v2@2", "luna-factory-v3@3"}
 SKILL_FILES = (
     Path("rcc-core/SKILL.md"),
     Path("action-server/SKILL.md"),
@@ -162,14 +158,8 @@ def validate_checkout(path: Path, revision: str, upstream: str = UPSTREAM) -> No
         raise SetupError("pinned RCC package metadata is missing")
     if any(not (path / PLUGIN_RELATIVE_PATH / "skills" / skill).is_file() for skill in SKILL_FILES):
         raise SetupError("pinned RCC package is missing a required skill")
-    required = (
-        path / "plugins/luna-factory-t3/workflows/luna-factory.ts",
-        path / "plugins/luna-factory-t3/skills/luna-factory-t3/SKILL.md",
-        path / "plugins/luna-factory/skills/luna-factory/SKILL.md",
-        path / "plugins/luna-factory/skills/luna-factory/references/routing-and-evidence.md",
-    )
-    if not (path / LUNA_INSTALLER).is_file() or any(not item.is_file() for item in required):
-        raise SetupError("pinned Luna Factory V1 workflow and skill files are incomplete")
+    if not (path / LUNA_INSTALLER).is_file():
+        raise SetupError("pinned Luna Factory installer is missing")
 
 
 def ensure_checkout(revision: str, cache_root: Path, upstream: str = UPSTREAM) -> PinnedCheckout:
@@ -569,15 +559,19 @@ def registration_from_log(text: str, root: Path, started: float, modified: float
     current = fresh
     for index, event in enumerate(events):
         message = event[2].strip()
-        if message == "Running database migrations":
+        # Restarts against an up-to-date database can skip the migration event.
+        listening = message.startswith(("Listening on http://", "Listening on https://"))
+        if message == "Running database migrations" or listening:
             clock = datetime.strptime(event[1], "%H:%M:%S.%f").time()
             start = datetime.fromtimestamp(started)
             stamp = datetime.combine(start.date(), clock)
             if stamp < start - timedelta(hours=12):
                 stamp += timedelta(days=1)
             # The native service appends to a log shared by prior invocations.
-            current = fresh or (started <= modified and -0.1 <= stamp.timestamp() - started <= 120)
-            status = None
+            matches = fresh or (started <= modified and -0.1 <= stamp.timestamp() - started <= 120)
+            if not (listening and current and matches):
+                status = None
+            current = matches
         if not current:
             continue
         if message in {"Workflows are off", "Workflows did not start"}:
@@ -591,7 +585,8 @@ def registration_from_log(text: str, root: Path, started: float, modified: float
             directory = re.search(r"""directory:\s*(['"])(.*?)\1""", body)
             tags = re.search(r"workflows:\s*\[([^]]*)\]", body, re.S)
             if directory and directory[2] == str(root) and tags:
-                status = "REGISTERED" if re.search(r"""['"]luna-factory@1['"]""", tags[1]) else "ABSENT"
+                names = set(re.findall(r"""['"]([^'"]+)['"]""", tags[1]))
+                status = "REGISTERED" if LUNA_REGISTRATIONS <= names else "ABSENT"
         elif message in {"Workflow definitions have problems", "Some workflow definition changes were not taken"}:
             status = None
     return status
@@ -619,12 +614,15 @@ def workflow_registration(pid: int | None, root: Path, before: os.stat_result | 
                 source.seek(offset)
                 status = registration_from_log(source.read(1024 * 1024).decode(errors="replace"),
                                                root, started, info.st_mtime, fresh)
-            if status or time.monotonic() >= deadline:
+            if status in {"REGISTERED", "OFF"} or time.monotonic() >= deadline:
                 break
             time.sleep(0.15)
         if service_pid() == pid:
             if status:
-                return ComponentResult(name, status, f"latest workflow report from t3code.service PID {pid}")
+                detail = f"latest workflow report from t3code.service PID {pid}"
+                if status in {"REGISTERED", "ABSENT"}:
+                    detail += " for " + ", ".join(sorted(LUNA_REGISTRATIONS))
+                return ComponentResult(name, status, detail)
             _, config, _ = workflow_paths(pid)
             settings = load_json(config)
             if isinstance(settings, dict) and settings.get("workflowsEnabled") is False:
@@ -645,7 +643,7 @@ def setup_workflows(checkout: PinnedCheckout, cache_root: Path) -> list[Componen
         before = (Path("/proc") / str(pid) / "fd/1").stat() if pid else None
     except OSError:
         before = None
-    staged = ensure_t3_v1(checkout, cache_root, root, service_home)
+    staged = ensure_luna_workflows(checkout, cache_root, root, service_home)
     return [staged, workflow_registration(pid, root, before, staged.state == "REPAIRED")]
 
 
@@ -663,35 +661,72 @@ def stream_hash(source) -> str:
 
 def workflow_state_path(workflow_root: Path, user_home: Path, cache_root: Path) -> Path:
     key = hashlib.sha256(f"{workflow_root}\0{user_home}".encode("utf-8")).hexdigest()[:20]
+    # Retain the original receipt path so existing installations keep ownership.
     return cache_root / "workflow-state" / f"luna-factory-v1-{key}.json"
 
 
 def workflow_destination(workflow_root: Path, user_home: Path, relative: str) -> Path:
-    if relative == "user-skills/luna-factory-t3/SKILL.md":
-        return user_home / ".agents/skills/luna-factory-t3/SKILL.md"
-    return workflow_root / relative
+    path = Path(relative)
+    if (not path.parts or path.is_absolute() or path.as_posix() != relative
+            or ".." in path.parts or "\0" in relative):
+        raise SetupError("unsafe Luna Factory file path")
+    if path.parts[0] == "user-skills":
+        if len(path.parts) < 3 or path.parts[1] != "luna-factory-t3":
+            raise SetupError("unexpected Luna Factory skill path")
+        return user_home / ".agents/skills" / path.relative_to("user-skills")
+    return workflow_root / path
 
 
-def staged_v1_files(checkout: PinnedCheckout) -> dict[str, bytes]:
-    with tempfile.TemporaryDirectory(prefix="work-jatt-luna-v1-") as temporary:
-        temporary_root = Path(temporary)
-        staged_root = temporary_root / "workflows"
-        staged_home = temporary_root / "home"
-        staged_home.mkdir()
-        env = dict(os.environ)
-        env["HOME"] = str(staged_home)
-        env["T3CODE_WORKFLOWS"] = str(staged_root)
+def staged_luna_files(checkout: PinnedCheckout) -> dict[str, bytes]:
+    """Run the pinned official installer in isolation and publish its entire bundle."""
+    with tempfile.TemporaryDirectory(prefix="work-jatt-luna-") as temporary:
+        stage = Path(temporary)
+        home = stage / "home"
+        home.mkdir()
+        workflows = stage / "workflows"
+        skill = stage / LUNA_SKILL
+        env = dict(os.environ, HOME=str(home), T3CODE_HOME=str(home / ".t3"),
+                   T3CODE_WORKFLOWS=str(workflows), LUNA_FACTORY_T3_SKILL_DIR=str(skill))
         result = run(["bash", str(checkout.path / LUNA_INSTALLER), checkout.revision], env=env)
+        if f"Installed Luna Factory for T3 at {checkout.revision}" not in result.stdout.splitlines():
+            raise SetupError("upstream installer did not confirm the pinned revision")
         staged: dict[str, bytes] = {}
-        for relative in LUNA_FILES:
-            key = str(relative)
-            path = workflow_destination(staged_root, staged_home, key)
-            if not path.is_file():
-                raise SetupError("upstream installer did not stage all four Luna Factory V1 files")
-            staged[key] = path.read_bytes()
-        if "Installed Luna Factory for T3 at" not in result.stdout:
-            raise SetupError("upstream installer did not confirm its pinned V1 install")
-        return staged
+        for directory, prefix in ((workflows, Path()), (skill, LUNA_SKILL)):
+            if not directory.is_dir() or directory.resolve() != directory:
+                raise SetupError("upstream installer did not create the expected directories")
+            for path in sorted(directory.rglob("*")):
+                if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                    raise SetupError("unexpected link or special file in Luna Factory installation")
+                if path.is_dir():
+                    continue
+                name = str(prefix / path.relative_to(directory))
+                if directory == workflows and Path(name).parts[0] == "user-skills":
+                    raise SetupError("workflow and skill destinations overlap")
+                staged[name] = path.read_bytes()
+
+        required = (str(LUNA_SKILL / "SKILL.md"), "luna-factory-policy/SKILL.md",
+                    "luna-factory-policy/references/routing-and-evidence.md")
+        if any(not staged.get(name) for name in required):
+            raise SetupError("pinned Luna Factory skill or policy is incomplete")
+        source = checkout.path / LUNA_INSTALLER.parent / "workflows"
+        for path in source.rglob("*.ts"):
+            name = str(path.relative_to(source))
+            if staged.get(name) != path.read_bytes():
+                raise SetupError(f"upstream installer omitted or changed {name}")
+        declared = {
+            f"{name}@{version}"
+            for path, content in staged.items() if "/" not in path and path.endswith(".ts")
+            for name, version in re.findall(
+                r"""\bworkflow\s*\(\s*['"]([^'"]+)['"]\s*,\s*\{\s*version\s*:\s*(\d+)\b""",
+                content.decode("utf-8"),
+            )
+        }
+        missing = LUNA_REGISTRATIONS - declared
+        if missing:
+            raise SetupError("missing Luna Factory definitions: " + ", ".join(sorted(missing)))
+        # T3 watches top-level entrypoints. Install dependencies first on every upgrade.
+        order = sorted(staged, key=lambda name: "/" not in name and name.endswith(".ts"))
+        return {name: staged[name] for name in order}
 
 
 def load_workflow_receipt(path: Path, workflow_root: Path, user_home: Path) -> dict[str, Any] | None:
@@ -699,24 +734,25 @@ def load_workflow_receipt(path: Path, workflow_root: Path, user_home: Path) -> d
     if not receipt:
         return None
     if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1:
-        raise SetupError("Luna Factory V1 ownership receipt is invalid")
+        raise SetupError("Luna Factory ownership receipt is invalid")
     if receipt.get("workflowRoot") != str(workflow_root) or receipt.get("userHome") != str(user_home):
-        raise SetupError("Luna Factory V1 ownership receipt points to another directory")
+        raise SetupError("Luna Factory ownership receipt points to another directory")
     files = receipt.get("files")
-    if not isinstance(files, dict) or set(files) != {str(path) for path in LUNA_FILES}:
-        raise SetupError("Luna Factory V1 ownership receipt has an unexpected file list")
-    for metadata in files.values():
+    if not isinstance(files, dict) or not files:
+        raise SetupError("Luna Factory ownership receipt has an unexpected file list")
+    for relative, metadata in files.items():
+        workflow_destination(workflow_root, user_home, relative)
         if not isinstance(metadata, dict) or any(
             not re.fullmatch(r"[0-9a-f]{64}", str(digest))
             for digest in (metadata.get("sha256"), metadata.get("previousSha256", metadata.get("sha256")))
         ):
-            raise SetupError("Luna Factory V1 ownership receipt has an invalid digest")
+            raise SetupError("Luna Factory ownership receipt has an invalid digest")
         if not isinstance(metadata.get("createdByWorkJatt"), bool):
-            raise SetupError("Luna Factory V1 ownership receipt has invalid ownership state")
+            raise SetupError("Luna Factory ownership receipt has invalid ownership state")
     return receipt
 
 
-def ensure_t3_v1(
+def ensure_luna_workflows(
     checkout: PinnedCheckout,
     cache_root: Path,
     root: Path | None = None,
@@ -726,7 +762,7 @@ def ensure_t3_v1(
         root = root or workflow_paths()[0]
         user_home = user_home or home_path()
         receipt_path = workflow_state_path(root, user_home, cache_root)
-        staged = staged_v1_files(checkout)
+        staged = staged_luna_files(checkout)
         receipt = load_workflow_receipt(receipt_path, root, user_home)
         previous = receipt["files"] if receipt else {}
         expected_hashes = {
@@ -734,13 +770,16 @@ def ensure_t3_v1(
             for relative, content in staged.items()
         }
         destinations = {relative: workflow_destination(root, user_home, relative) for relative in staged}
-        files = {}
+        # Retired helpers can still be referenced by historical runs.
+        files = {key: meta for key, meta in previous.items() if key not in staged}
         missing = set()
         for relative, destination in destinations.items():
             if destination.parent.resolve() != destination.parent or destination.is_symlink():
                 raise SetupError(f"{relative} uses a symlink; preserving it")
             old = previous.get(relative, {})
             present = destination.exists()
+            if present and not destination.is_file():
+                raise SetupError(f"{relative} is not a regular file; preserving it")
             owned = old.get("createdByWorkJatt", not present)
             expected = expected_hashes[relative]
             files[relative] = {"sha256": expected, "createdByWorkJatt": owned}
@@ -757,8 +796,8 @@ def ensure_t3_v1(
                     raise SetupError(f"{relative} has unowned content; preserving it")
                 files[relative]["previousSha256"] = current_hash
 
-        for relative in LUNA_FILES:
-            parent = destinations[str(relative)].parent
+        for destination in destinations.values():
+            parent = destination.parent
             if parent != root and parent.is_symlink():
                 raise SetupError(f"{parent.name} is a symlink; preserving it")
             parent.mkdir(parents=True, exist_ok=True)
@@ -809,7 +848,7 @@ def ensure_t3_v1(
             files[relative].pop("creatingInode", None)
         if temporaries:
             save_json(receipt_path, intent)
-        detail = f"four pinned V1 files staged in {root} and {user_home}/.agents/skills"
+        detail = f"{len(staged)} pinned Luna Factory files staged in {root} and {user_home}/.agents/skills"
         return ComponentResult("T3 Workflows", "REPAIRED" if temporaries else "READY", detail)
     except (OSError, SetupError) as exc:
         return ComponentResult("T3 Workflows", "BLOCKED", str(exc))
@@ -922,7 +961,7 @@ def rollback_workflows(cache_root: Path) -> ComponentResult:
                         raise SetupError(f"{name} changed during rollback; preserving it")
                     os.unlink(name, dir_fd=parent)
             receipt_path.unlink()
-        return ComponentResult("T3 Workflows", "READY", "removed unchanged V1 files created by Work-JATT")
+        return ComponentResult("T3 Workflows", "READY", "removed unchanged Luna Factory files created by Work-JATT")
     except (OSError, SetupError) as exc:
         return ComponentResult("T3 Workflows", "BLOCKED", str(exc))
 

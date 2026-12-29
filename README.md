@@ -138,8 +138,12 @@ setup commands.
 
 - **RCC Automation** comes from the `joshyorko/plugins` marketplace for Codex
   and Claude Code. [The plugin lock](.devcontainer/plugins.lock) pins the reviewed revision
-  `df06e21e4a33b1a2c3ac07b9f10e5ad0877381b4`. Work-JATT stages only the four
-  Luna Factory V1 files from that revision. Existing V2 files stay in place.
+  `7eb26882b3c1b240ef7bec45be12d53cfe0f8ffe`. The setup script runs the official
+  Luna Factory installer from that revision in a temporary directory. It checks
+  the complete bundle before publishing the policy, skill, workflow helpers
+  and entrypoints. Existing ownership records carry forward. If a local edit
+  or conflicting unmanaged file blocks the upgrade, setup preserves the file
+  and names the conflict.
 - **pstack** comes from the [standalone mirror](https://github.com/backnotprop/pstack)
   at the [pstack lock](.devcontainer/pstack.lock) revision. The installer links
   its skills into `~/.agents/skills` and `~/.claude/skills` from one checkout
@@ -168,15 +172,22 @@ the same name or a customized tester registration. Use `codex mcp get nrt-tester
 New sessions pick up installed skills. Set `CODEX_HOME`, `CLAUDE_CONFIG_DIR`
 or `COPILOT_HOME` before setup to target a custom client profile.
 
-T3 registration is separate from staging the Luna Factory workflow files.
-`REGISTERED` means the running service reported `luna-factory@1`.
-`UNVERIFIED` means no matching service report was available. The script leaves
-T3 running as-is. Enable Workflows in Settings → Labs if the service reports
-it disabled.
+Use `$luna-factory-t3 V3` in a fresh session to request adaptive planning,
+competing candidates or measured performance work. Supply the objective,
+authorized paths, checks and any model routes in the task. V2 stays available
+through `luna-factory`. Resume existing runs by ID with their original definitions.
+
+Setup reports T3 registration separately from file installation. `REGISTERED`
+requires the running service to report `luna-factory-v3@3`, `luna-factory@2`,
+`luna-factory-v2@2` and `luna-factory@1` together for its workflow directory.
+`ABSENT` means at least one is missing. `UNVERIFIED` means no matching
+current service report was available. The script leaves T3 running and never
+starts a workflow to check registration. If Workflows is disabled, enable it
+in Settings → Labs, then run setup again.
 
 Run `bash .devcontainer/scripts/setup-provider-plugins.sh --rollback` to
 disable the managed tester service and remove unchanged registrations,
-skill links, model defaults and V1 files created by Work-JATT. Setup preserves
+skill links, model defaults and Luna Factory files created by Work-JATT. Setup preserves
 unowned entries and local edits. The next container start runs setup again.
 
 ### Keeping pins current
@@ -188,8 +199,9 @@ dispatched manually. It opens or refreshes one pull request on
 [rcc.env](rcc.env), GitHub Actions, and the robot's Python packages.
 
 The robot checks `.devcontainer/plugins.lock` and `.devcontainer/pstack.lock`
-independently with the setup script's checkout validator. It also stages Luna
-Factory V1 for marketplace updates. Review the linked upstream changes before
+independently with the setup script's checkout validator. For marketplace
+updates it runs the same installer and checks the staged bundle for V3 and
+legacy definitions before advancing the pin. Review the upstream changes before
 merging. After pulling a new pin, run `bash .devcontainer/scripts/setup-provider-plugins.sh`
 or restart the devcontainer. Start a new agent session to load the updated skills.
 
