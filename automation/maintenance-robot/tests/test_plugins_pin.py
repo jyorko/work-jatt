@@ -1,4 +1,4 @@
-"""Synthetic checks for the joshyorko/plugins pin phase."""
+"""Synthetic checks for the marketplace and pstack pins."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import ANY, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -85,6 +86,49 @@ class PluginsPinTests(unittest.TestCase):
                 json.dumps({"ref": "main", "lockfile": value, "references": []}))
             with self.subTest(value=value), self.assertRaises(MaintenanceError):
                 self.update()
+
+
+class PstackPinTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repo = Path(temporary.name)
+        self.lock = self.repo / ".devcontainer/pstack.lock"
+        self.lock.parent.mkdir()
+        self.lock.write_text(f"{OLD}\n")
+        self.allowlists = Path(__file__).resolve().parents[1] / "allowlists"
+        self.setup = SimpleNamespace(PSTACK_UPSTREAM="https://github.com/backnotprop/pstack.git",
+                                     SetupError=FakeSetupError, ensure_checkout=Mock())
+        self.resolve = Mock(return_value=NEW)
+
+    def update(self):
+        return plugins_pin.update_pstack(self.repo, self.allowlists, setup=self.setup, resolve=self.resolve)
+
+    def test_validates_pstack_and_reports_the_comparison(self):
+        result = self.update()
+        self.resolve.assert_called_once_with(self.setup.PSTACK_UPSTREAM, "main")
+        self.setup.ensure_checkout.assert_called_once_with(NEW, ANY, self.setup.PSTACK_UPSTREAM)
+        self.assertEqual(self.lock.read_text(), f"{NEW}\n")
+        self.assertEqual(result.changed_files, [".devcontainer/pstack.lock"])
+        self.assertEqual(result.changes[0]["link"], f"https://github.com/backnotprop/pstack/compare/{OLD}...{NEW}")
+
+    def test_current_pin_skips_checkout(self):
+        self.resolve.return_value = OLD
+        self.assertFalse(self.update().updated)
+        self.setup.ensure_checkout.assert_not_called()
+        self.assertEqual(self.lock.read_text(), f"{OLD}\n")
+
+    def test_rejected_checkout_preserves_pin(self):
+        self.setup.ensure_checkout.side_effect = FakeSetupError("missing skill")
+        with self.assertRaises(MaintenanceError):
+            self.update()
+        self.assertEqual(self.lock.read_text(), f"{OLD}\n")
+
+    def test_invalid_pin_is_not_overwritten(self):
+        self.lock.write_text("invalid\n")
+        with self.assertRaises(MaintenanceError):
+            self.update()
+        self.assertEqual(self.lock.read_text(), "invalid\n")
 
 
 class ResolveLatestTests(unittest.TestCase):

@@ -1,9 +1,4 @@
-"""Advance `.devcontainer/plugins.lock` to the newest validated joshyorko/plugins commit.
-
-The upstream URL and the checkout validation come from the devcontainer setup
-script (`ensure-agent-workflows.py`), so the robot accepts exactly the commits
-that the container's repair hook would accept.
-"""
+"""Advance the marketplace and pstack pins using the devcontainer's checkout validation."""
 
 from __future__ import annotations
 
@@ -20,6 +15,7 @@ from maintenance_robot.common import SHA, MaintenanceError, PhaseResult, Runner,
 
 SETUP_SCRIPT = Path(".devcontainer/scripts/ensure-agent-workflows.py")
 ALLOWLIST = "plugins_pin.json"
+PSTACK_ALLOWLIST = "pstack_pin.json"
 
 
 def load_setup_module(repo_root: Path) -> ModuleType:
@@ -63,6 +59,13 @@ def validate_revision(setup: ModuleType, revision: str, cache_root: Path) -> str
     return str(manifest.get("version", "unknown"))
 
 
+def read_pin(lockfile: Path) -> str:
+    current = lockfile.read_text(encoding="utf-8").strip()
+    if not SHA.fullmatch(current):
+        raise MaintenanceError(f"{lockfile.name} does not contain a full commit SHA")
+    return current
+
+
 def update(
     repo_root: Path,
     allowlists: Path,
@@ -77,9 +80,7 @@ def update(
     references = [repo_relative(item, "references") for item in config["references"]]
     setup = setup or load_setup_module(repo_root)
     lockfile = repo_root / lock_relative
-    current = lockfile.read_text(encoding="utf-8").strip()
-    if not SHA.fullmatch(current):
-        raise MaintenanceError(f"{lock_relative} does not contain a full commit SHA")
+    current = read_pin(lockfile)
     latest = resolve(setup.UPSTREAM, config["ref"])
     if latest == current:
         result.notes.append(f"already at the latest `{config['ref']}` ({current[:12]})")
@@ -108,4 +109,36 @@ def update(
     result.change(f"commit (RCC plugin {current_version} → {latest_version})", current[:12], latest[:12],
                   f"{base}/compare/{current}...{latest}")
     result.notes.append("the new commit passed the devcontainer's checkout validation and Luna Factory V1 staging")
+    return result
+
+
+def update_pstack(
+    repo_root: Path,
+    allowlists: Path,
+    *,
+    setup: ModuleType | None = None,
+    resolve: Callable[[str, str], str] = resolve_latest,
+) -> PhaseResult:
+    result = PhaseResult("pstack_pin", "backnotprop/pstack pin")
+    config = load_allowlist(allowlists / PSTACK_ALLOWLIST, {"ref", "lockfile"})
+    relative = repo_relative(config["lockfile"], "lockfile")
+    lockfile = repo_root / relative
+    current = read_pin(lockfile)
+    setup = setup or load_setup_module(repo_root)
+    upstream = setup.PSTACK_UPSTREAM
+    latest = resolve(upstream, config["ref"])
+    if latest == current:
+        result.notes.append(f"already at the latest `{config['ref']}` ({current[:12]})")
+        return result
+
+    with tempfile.TemporaryDirectory(prefix="work-jatt-pstack-pin-") as temporary:
+        try:
+            setup.ensure_checkout(latest, Path(temporary), upstream)
+        except setup.SetupError as exc:
+            raise MaintenanceError(f"{latest} failed devcontainer validation: {exc}") from exc
+
+    lockfile.write_text(f"{latest}\n", encoding="utf-8")
+    result.touched(relative)
+    result.change("commit", current[:12], latest[:12], f"{upstream.removesuffix('.git')}/compare/{current}...{latest}")
+    result.notes.append("The devcontainer validated the pstack manifest and required skill files.")
     return result

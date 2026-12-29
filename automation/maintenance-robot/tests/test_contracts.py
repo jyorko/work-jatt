@@ -34,6 +34,7 @@ def add_paths():
 def editable_files():
     """Every file a phase may write, according to the allowlists."""
     files = [allowlist("plugins_pin.json")["lockfile"], *allowlist("plugins_pin.json")["references"],
+             allowlist("pstack_pin.json")["lockfile"],
              allowlist("josh_room.json")["pin_file"], allowlist("rcc.json")["pin_file"]]
     for policy in allowlist("python_packages.json")["packages"].values():
         files += policy["targets"]
@@ -51,10 +52,12 @@ class ContractTests(unittest.TestCase):
                 self.assertTrue(any(fnmatch.fnmatch(relative, pattern.replace("**", "*")) for pattern in patterns))
 
     def test_pin_files_have_the_shapes_the_phases_parse(self):
-        lock = (REPO_ROOT / allowlist("plugins_pin.json")["lockfile"]).read_text(encoding="utf-8").strip()
-        self.assertRegex(lock, SHA)
-        for relative in allowlist("plugins_pin.json")["references"]:
-            self.assertIn(lock, (REPO_ROOT / relative).read_text(encoding="utf-8"))
+        for name in ("plugins_pin.json", "pstack_pin.json"):
+            config = allowlist(name)
+            lock = (REPO_ROOT / config["lockfile"]).read_text(encoding="utf-8").strip()
+            self.assertIsNotNone(SHA.fullmatch(lock), name)
+            for relative in config.get("references", []):
+                self.assertIn(lock, (REPO_ROOT / relative).read_text(encoding="utf-8"))
         josh = read_env(REPO_ROOT / allowlist("josh_room.json")["pin_file"])
         self.assertIsNotNone(semver(josh["VERSION"]))
         self.assertRegex(josh["EXPECTED_SHA256"], SHA256)
@@ -90,7 +93,7 @@ class ContractTests(unittest.TestCase):
 
     def test_phase_registry_matches_allowlist_files(self):
         names = {name for name, _, _ in PHASES}
-        self.assertEqual(names, {"plugins_pin", "josh_room", "rcc", "github_actions", "python_packages"})
+        self.assertEqual(names, {"plugins_pin", "pstack_pin", "josh_room", "rcc", "github_actions", "python_packages"})
         expected = {f"{name}.json" for name in names}
         self.assertEqual({path.name for path in (ROBOT_ROOT / "allowlists").glob("*.json")}, expected)
 
@@ -109,6 +112,7 @@ class ContractTests(unittest.TestCase):
     def test_setup_script_exposes_what_the_plugins_phase_reuses(self):
         setup = plugins_pin.load_setup_module(REPO_ROOT)
         self.assertEqual(setup.UPSTREAM, "https://github.com/joshyorko/plugins.git")
+        self.assertEqual(setup.PSTACK_UPSTREAM, "https://github.com/backnotprop/pstack.git")
         for name in ("ensure_checkout", "staged_v1_files", "SetupError", "PLUGIN_RELATIVE_PATH"):
             self.assertTrue(hasattr(setup, name), name)
 
