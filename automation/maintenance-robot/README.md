@@ -13,12 +13,14 @@ the other phases still run.
 | Phase | Allowlist | Edits | Verification before the edit |
 |---|---|---|---|
 | joshyorko/plugins pin | `plugins_pin.json` | `.devcontainer/plugins.lock`, the pin in `README.md` | Fetches the newest `main` commit and runs the setup script's own `ensure_checkout` and Luna Factory V1 staging (`.devcontainer/scripts/ensure-agent-workflows.py`) |
+| backnotprop/pstack pin | `pstack_pin.json` | `.devcontainer/pstack.lock` | Checks the newest `main` commit in a temporary checkout with the setup script's pstack manifest and required file checks |
 | Josh Room VSIX | `josh_room.json` | `.devcontainer/josh-room.env` | Newest stable `vX.Y.Z-standalone-vsix` release; checksum from its `SHA256SUMS`, cross-checked against GitHub's asset digest; VSIX downloaded and verified by `.devcontainer/scripts/stage-josh-room.sh` |
 | RCC release | `rcc.json` | `rcc.env` | Newest stable `joshyorko/rcc` release (`max_major: null` means no cap); checksum is GitHub's SHA-256 asset digest |
 | GitHub Actions | `github_actions.json` | `.github/workflows/*.yml`, `.github/actions/*/action.yml` | Newest stable release within `max_major`, pinned as `owner/repo@<commit>  # <tag>` |
 | Python packages | `python_packages.json` | this robot's `conda.yaml` PyPI pins | Newest stable, unyanked PyPI release within `max_major` (`null` means no cap) |
 
-The phases never downgrade, and they ignore drafts and prereleases.
+The two Git pins track their upstream branches. Review the commit comparisons
+in the PR before merging. Release phases skip downgrades, drafts, and prereleases.
 
 RCC uses uv-native mode with `python` and `uv` as top-level dependencies and
 no Conda channels. The Python packages phase updates the uv version along

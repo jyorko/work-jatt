@@ -183,16 +183,15 @@ unowned entries and local edits. The next container start runs setup again.
 
 The [RCC Maintenance workflow](.github/workflows/rcc-maintenance.yml) runs the
 [maintenance robot](automation/maintenance-robot/README.md) only when it is
-dispatched manually. It updates `.devcontainer/plugins.lock` (validated with the
-same checkout and Luna Factory V1 staging checks as the setup script), the
-Josh Room pin, [rcc.env](rcc.env), GitHub Actions pins, and the robot's own
-Python packages, then opens or refreshes one pull request on
-`maintenance/automated`. Merging a plugins-pin update and rerunning the setup
-script moves Codex and Claude Code to the new RCC plugin.
+dispatched manually. It opens or refreshes one pull request on
+`maintenance/automated` for the RCC marketplace, pstack, Josh Room,
+[rcc.env](rcc.env), GitHub Actions, and the robot's Python packages.
 
-Review pstack revisions separately. To upgrade, replace the full commit SHA
-in `.devcontainer/pstack.lock`, rerun setup, and verify the shared skills and
-model roles in each client.
+The robot checks `.devcontainer/plugins.lock` and `.devcontainer/pstack.lock`
+independently with the setup script's checkout validator. It also stages Luna
+Factory V1 for marketplace updates. Review the linked upstream changes before
+merging. After pulling a new pin, run `bash .devcontainer/scripts/setup-provider-plugins.sh`
+or restart the devcontainer. Start a new agent session to load the updated skills.
 
 ## Josh Room extension
 

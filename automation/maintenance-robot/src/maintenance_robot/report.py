@@ -12,6 +12,7 @@ Phase = tuple[str, str, Callable[[Path, Path], PhaseResult]]
 
 PHASES: tuple[Phase, ...] = (
     ("plugins_pin", "joshyorko/plugins pin", plugins_pin.update),
+    ("pstack_pin", "backnotprop/pstack pin", plugins_pin.update_pstack),
     ("josh_room", "Josh Room VSIX", josh_room.update),
     ("rcc", "RCC release", rcc_release.update),
     ("github_actions", "GitHub Actions", github_actions.update),
@@ -64,7 +65,8 @@ def render_pr_body(results: list[PhaseResult]) -> str:
         "",
         "- Before this PR opened, the workflow installed RCC from the updated `rcc.env` and rebuilt and tested the "
         "maintenance robot from its updated `conda.yaml`.",
-        "- After merging, rerun `bash .devcontainer/scripts/setup-provider-plugins.sh` or restart the devcontainer, "
-        "and start new Codex or Claude Code sessions to pick up plugin and Josh Room changes.",
+        "- After pulling the merged changes, run `bash .devcontainer/scripts/setup-provider-plugins.sh` or restart the "
+        "devcontainer. Start new Codex, Claude Code or Copilot sessions to pick up updated skills and plugins.",
+        "- Restart the devcontainer to stage Josh Room updates.",
     ]
     return "\n".join(lines) + "\n"

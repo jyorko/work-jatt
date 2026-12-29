@@ -124,6 +124,7 @@ jobs:
           author: Work-JATT Maintenance Robot <41898282+github-actions[bot]@users.noreply.github.com>
           add-paths: |
             .devcontainer/plugins.lock
+            .devcontainer/pstack.lock
             .devcontainer/josh-room.env
             README.md
             rcc.env
