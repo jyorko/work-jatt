@@ -113,7 +113,7 @@ class ContractTests(unittest.TestCase):
         setup = plugins_pin.load_setup_module(REPO_ROOT)
         self.assertEqual(setup.UPSTREAM, "https://github.com/joshyorko/plugins.git")
         self.assertEqual(setup.PSTACK_UPSTREAM, "https://github.com/backnotprop/pstack.git")
-        for name in ("ensure_checkout", "staged_v1_files", "SetupError", "PLUGIN_RELATIVE_PATH"):
+        for name in ("ensure_checkout", "staged_luna_files", "SetupError", "PLUGIN_RELATIVE_PATH"):
             self.assertTrue(hasattr(setup, name), name)
 
 

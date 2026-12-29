@@ -46,13 +46,13 @@ def resolve_latest(upstream: str, ref: str, runner: Runner = subprocess.run) -> 
 
 
 def validate_revision(setup: ModuleType, revision: str, cache_root: Path) -> str:
-    """Fetch, validate, and stage the Luna V1 files exactly as the devcontainer would.
+    """Fetch, validate, and stage the complete Luna Factory bundle exactly as the devcontainer would.
 
     Returns the RCC plugin version published at that revision.
     """
     try:
         checkout = setup.ensure_checkout(revision, cache_root)
-        setup.staged_v1_files(checkout)
+        setup.staged_luna_files(checkout)
         manifest = json.loads((checkout.path / setup.PLUGIN_RELATIVE_PATH / "plugin.json").read_text(encoding="utf-8"))
     except (setup.SetupError, OSError, json.JSONDecodeError) as exc:
         raise MaintenanceError(f"{revision} failed devcontainer validation: {exc}") from exc
@@ -108,7 +108,7 @@ def update(
     base = setup.UPSTREAM.removesuffix(".git")
     result.change(f"commit (RCC plugin {current_version} → {latest_version})", current[:12], latest[:12],
                   f"{base}/compare/{current}...{latest}")
-    result.notes.append("the new commit passed the devcontainer's checkout validation and Luna Factory V1 staging")
+    result.notes.append("the new commit passed the devcontainer's checkout validation and Luna Factory staging with V3 and legacy definitions")
     return result
 
 

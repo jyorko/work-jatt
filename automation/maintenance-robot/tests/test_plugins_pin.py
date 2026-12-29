@@ -74,6 +74,16 @@ class PluginsPinTests(unittest.TestCase):
             self.update(validate=reject)
         self.assertEqual(before, {path: path.read_text() for path in self.repo.rglob("*") if path.is_file()})
 
+    def test_missing_v3_blocks_pin_and_documentation_updates(self):
+        self.setup.ensure_checkout = Mock(return_value=SimpleNamespace(path=self.repo))
+        self.setup.staged_luna_files = Mock(side_effect=FakeSetupError("missing luna-factory-v3@3"))
+        before = {path: path.read_bytes() for path in self.repo.rglob("*") if path.is_file()}
+        with self.assertRaisesRegex(MaintenanceError, "luna-factory-v3@3"):
+            self.update(validate=plugins_pin.validate_revision)
+        self.setup.ensure_checkout.assert_called_once_with(NEW, ANY)
+        self.setup.staged_luna_files.assert_called_once_with(self.setup.ensure_checkout.return_value)
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+
     def test_reference_without_pin_is_a_warning_not_an_edit(self):
         (self.repo / "README.md").write_text("no pin here\n")
         result = self.update()

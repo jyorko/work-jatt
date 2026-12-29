@@ -12,7 +12,7 @@ the other phases still run.
 
 | Phase | Allowlist | Edits | Verification before the edit |
 |---|---|---|---|
-| joshyorko/plugins pin | `plugins_pin.json` | `.devcontainer/plugins.lock`, the pin in `README.md` | Fetches the newest `main` commit and runs the setup script's own `ensure_checkout` and Luna Factory V1 staging (`.devcontainer/scripts/ensure-agent-workflows.py`) |
+| joshyorko/plugins pin | `plugins_pin.json` | `.devcontainer/plugins.lock`, the pin in `README.md` | Runs `ensure_checkout` and `staged_luna_files` from the devcontainer setup script on upstream `main`. The official installer must stage the workflow sources, policy, skill and V3 and legacy definitions. Live registration is checked separately on the service host. |
 | backnotprop/pstack pin | `pstack_pin.json` | `.devcontainer/pstack.lock` | Checks the newest `main` commit in a temporary checkout with the setup script's pstack manifest and required file checks |
 | Josh Room VSIX | `josh_room.json` | `.devcontainer/josh-room.env` | Newest stable `vX.Y.Z-standalone-vsix` release; checksum from its `SHA256SUMS`, cross-checked against GitHub's asset digest; VSIX downloaded and verified by `.devcontainer/scripts/stage-josh-room.sh` |
 | RCC release | `rcc.json` | `rcc.env` | Newest stable `joshyorko/rcc` release (`max_major: null` means no cap); checksum is GitHub's SHA-256 asset digest |
